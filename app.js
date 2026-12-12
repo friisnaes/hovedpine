@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const L = window.HL, C = window.HC;
-  const APP_VERSION = '1.0.0';
+  const APP_VERSION = '1.1.0';
   const DB_MAIN = 'hovedpinedagbog';
   const DB_DEMO = 'hovedpinedagbog-eksempeldata';
   const DATA_STORES = ['days', 'episodes', 'intakes', 'meds', 'factors', 'events', 'profile', 'settings'];
@@ -19,6 +19,8 @@
   let ovPeriod = { kind: '28', month: null };
   let reportPeriod = { kind: '28', month: null };
   let pendingImport = null;
+  let expPrefill = null;
+  const LOWISH = ['low', 'lt6'];
   let swWaiting = null;
 
   const $ = (sel) => document.querySelector(sel);
@@ -144,10 +146,10 @@
   /* ---------- UI-byggesten ---------- */
   function choice(name, options, selected, opts) {
     const o = opts || {};
-    return '<div class="choices' + (o.cols ? ' cols-' + o.cols : '') + '" role="group" aria-label="' + esc(o.label || name) + '">' +
-      options.map(([v, lab]) => {
+    return '<div class="choices' + (o.cols ? ' cols-' + o.cols : '') + (o.cls ? ' ' + o.cls : '') + '" role="group" aria-label="' + esc(o.label || name) + '">' +
+      options.map(([v, lab, aria]) => {
         const on = selected === v;
-        return '<button type="button" class="choice' + (on ? ' on' : '') + '" aria-pressed="' + on + '" data-act="choose" data-name="' + esc(name) + '" data-value="' + esc(v) + '">' +
+        return '<button type="button" class="choice' + (on ? ' on' : '') + '" aria-pressed="' + on + '" data-act="choose" data-name="' + esc(name) + '" data-value="' + esc(v) + '"' + (aria ? ' aria-label="' + esc(aria) + '"' : '') + '>' +
           '<span class="mark" aria-hidden="true">' + (on ? '✓' : '') + '</span>' + esc(lab) + '</button>';
       }).join('') + '</div>';
   }
@@ -169,9 +171,9 @@
   const CHARS = ['Dunkende eller bankende', 'Trykkende eller strammende', 'Jagende eller stikkende', 'Andet'];
 
   function activeFactorsOn(key) {
-    return S.factors.filter((f) => L.compareKeys(f.activatedOn, key) <= 0 && (!f.deactivatedOn || L.compareKeys(key, f.deactivatedOn) < 0));
+    return S.factors.filter((f) => L.factorActiveOn(f, key) && factorTpl(f)).sort((a, b) => (a.order || 0) - (b.order || 0));
   }
-  function factorTpl(f) { return C.FACTOR_TEMPLATES.find((t) => t.type === f.type); }
+  function factorTpl(f) { return C.templateFor(f); }
   function activeMeds() { return S.meds.filter((m) => !m.archived).sort((a, b) => (a.order || 0) - (b.order || 0)); }
   function medLabel(it) { const n = L.intakeName(it, idx.medsById); return n; }
   function ongoingEpisodes() { return S.episodes.filter((e) => e.status === 'ongoing').sort((a, b) => a.start < b.start ? -1 : 1); }
@@ -182,7 +184,7 @@
     const parts = h.split('/');
     return { parts, tab: parts[0] || 'idag' };
   }
-  const TAB_OF = { idag: 'idag', anfald: 'idag', registrer: 'idag', kalender: 'kalender', dag: 'kalender', forloeb: 'kalender', overblik: 'overblik', laege: 'overblik', mere: 'mere', hjaelp: 'mere', vejledning: 'mere', om: 'mere' };
+  const TAB_OF = { idag: 'idag', anfald: 'idag', registrer: 'idag', kalender: 'kalender', dag: 'kalender', forloeb: 'kalender', overblik: 'moenstre', moenstre: 'moenstre', laege: 'moenstre', mere: 'mere', hjaelp: 'mere', vejledning: 'mere', om: 'mere' };
 
   function render() {
     const r = parseRoute();
@@ -197,7 +199,8 @@
         case 'kalender': html = viewCalendar(); title = 'Kalender'; break;
         case 'dag': html = viewDay(L.isValidKey(p[1]) ? p[1] : today()); title = 'Dag'; break;
         case 'forloeb': html = viewEpisode(p[1]); title = 'Forløb'; break;
-        case 'overblik': html = viewOverview(); title = 'Overblik'; break;
+        case 'overblik': html = viewPatterns('tal'); title = 'Mønstre'; break;
+        case 'moenstre': html = viewPatterns(p[1], p[2]); title = 'Mønstre'; break;
         case 'laege': html = viewReport(); title = 'Oversigt til lægen'; break;
         case 'mere': html = viewMore(p[1]); title = 'Mere'; break;
         case 'hjaelp': html = viewHelp(); title = 'Hjælp ved alvorlige symptomer'; break;
@@ -269,6 +272,11 @@
       '<a class="btn big" href="#/registrer/' + t + '">Registrér dagen</a>' +
       '</div>';
 
+    const ax = activeExperiment();
+    if (ax) {
+      const a = L.experimentAnalysis(ax, t, idx, null);
+      h += '<p class="status small">Test i gang: ' + esc(ax.title) + ' – dag ' + a.daysDone + ' af ' + a.length + '. <a href="#/moenstre/test">Se testen</a></p>';
+    }
     if (d.intakes.length) {
       h += '<section class="card"><h2>Medicin i dag</h2><ul class="plain">' +
         d.intakes.map((it) => '<li>' + esc(timeOf(it.time)) + (it.timeApprox ? ' (omtrent)' : '') + ' · ' + esc(medLabel(it)) + (it.amount ? ' · ' + esc(it.amount) : '') + '</li>').join('') +
@@ -425,26 +433,15 @@
       if (ended.length && ended.length === d.confirmedEps.length) {
         const hrs = Math.max(...ended.map(L.episodeDurationHours).filter((x) => x !== null));
         h += '<section class="q"><h2>Varighed</h2><p>Fra det registrerede forløb: ' + esc(L.fmtHours(hrs)) + '.</p></section>';
-      } else {
-        h += '<section class="q"><h2>Omtrentlig varighed</h2>' + choice('duration', DURATION_OPTS, F.duration, { label: 'Varighed', cols: 2 }) + '</section>';
       }
     }
 
-    const facs = activeFactorsOn(key);
-    if (facs.length) {
-      h += '<section class="q factors"><h2>Det følger jeg lige nu</h2>';
-      facs.forEach((f) => {
-        const tpl = factorTpl(f);
-        if (!tpl) return;
-        h += '<h3>' + esc(f.question) + '</h3><p class="muted small">' + esc(f.definition) + '</p>' +
-          choice('factor:' + f.id, tpl.options.concat([['unknown', 'Ved ikke']]), F.factors[f.id] || null, { label: f.name, cols: tpl.options.length + 1 > 3 ? 2 : tpl.options.length + 1 });
-      });
-      h += '</section>';
-    }
+    h += factorsSection(key, isToday);
 
     const det = F.details;
     const anyDet = det.nausea || det.lightSound || det.worseActivity || det.aura || det.note || det.likeKnownMigraine || (det.places || []).length || (det.chars || []).length;
-    h += '<details class="q details"' + (anyDet ? ' open' : '') + '><summary>Tilføj detaljer (frivilligt)</summary>' +
+    h += '<details class="q details"' + (anyDet || F.duration ? ' open' : '') + '><summary>Tilføj detaljer (frivilligt)</summary>' +
+      (F.headache === 'yes' ? '<h3>Omtrentlig varighed</h3>' + choice('duration', DURATION_OPTS, F.duration, { label: 'Varighed', cols: 2 }) : '') +
       '<h3>Kvalme</h3>' + choice('det:nausea', YNU, det.nausea || null, { cols: 3 }) +
       '<h3>Generet af lys eller lyd</h3>' + choice('det:lightSound', YNU, det.lightSound || null, { cols: 3 }) +
       '<h3>Værre ved almindelig aktivitet (fx gå på trapper)</h3>' + choice('det:worseActivity', YNU, det.worseActivity || null, { cols: 3 }) +
@@ -642,7 +639,7 @@
     }
 
     const evs = S.events.filter((e) => e.date === key);
-    h += '<section class="card"><h2>Begivenheder</h2>' + (evs.length ? '<ul class="plain">' + evs.map((e) => '<li>' + esc(EVENT_KIND[e.kind] || 'Begivenhed') + ': ' + esc(e.title) + (e.note ? ' – ' + esc(e.note) : '') + ' <a href="#/mere/begivenheder/' + e.id + '">Ret</a></li>').join('') + '</ul>' : '<p class="muted">Ingen.</p>') +
+    h += '<section class="card"><h2>Begivenheder</h2>' + (evs.length ? '<ul class="plain">' + evs.map((e) => '<li>' + esc(EVENT_KIND[e.kind] || 'Begivenhed') + ': ' + esc(e.title) + (e.note ? ' – ' + esc(e.note) : '') + ' <a href="' + (e.kind === 'experiment' ? '#/moenstre/test' : '#/mere/begivenheder/' + e.id) + '">' + (e.kind === 'experiment' ? 'Se' : 'Ret') + '</a></li>').join('') + '</ul>' : '<p class="muted">Ingen.</p>') +
       '<a class="btn" href="#/mere/begivenheder/ny/' + key + '">Tilføj begivenhed</a></section>';
     return h;
   }
@@ -763,7 +760,7 @@
   function viewOverview() {
     const pk = periodKeys(ovPeriod);
     const st = L.periodStats(pk.keys, idx);
-    let h = '<h1>Overblik</h1>' + periodPicker(ovPeriod, 'ov-period') + '<p class="muted">' + esc(pk.label) + ': ' + esc(L.fmtDateShort(pk.keys[0])) + '–' + esc(L.fmtDateShort(pk.keys[pk.keys.length - 1])) + ' (' + pk.keys.length + ' dage).</p>';
+    let h = periodPicker(ovPeriod, 'ov-period') + '<p class="muted">' + esc(pk.label) + ': ' + esc(L.fmtDateShort(pk.keys[0])) + '–' + esc(L.fmtDateShort(pk.keys[pk.keys.length - 1])) + ' (' + pk.keys.length + ' dage).</p>';
 
     const extra = [];
     if (st.unknownDays) extra.push(L.plural(st.unknownDays, 'dag', 'dage') + ' med "ved ikke"');
@@ -800,21 +797,6 @@
         '</tbody></table>' + (rows.some((r) => r.days < 7) ? '<p class="muted small">* Ugen er kun delvist med i perioden.</p>' : '') + '<p class="muted small">Tallene er antal dage. "Svar" er dage med ja eller nej til hovedpine. "Mangler" omfatter dage uden svar, "ved ikke" og uafklarede forløb.</p></section>';
     }
 
-    S.factors.forEach((f) => { h += factorCard(f, pk.keys); });
-
-    const changes = S.events.filter((e) => e.kind === 'change').sort((a, b) => a.date < b.date ? 1 : -1);
-    changes.forEach((e) => {
-      const ba = L.beforeAfter(e.date, today(), idx, 28);
-      if (!ba.length) return;
-      h += '<section class="card"><h2>Ændring: ' + esc(e.title) + '</h2><p class="muted">Fra ' + esc(L.fmtDate(e.date)) + '. Samme antal dage før og efter (' + ba.length + ').</p>' +
-        '<table class="tbl wide-first"><thead><tr><th></th><th scope="col">Før</th><th scope="col">Efter</th></tr></thead><tbody>' +
-        '<tr><th scope="row">Hovedpinedage</th><td>' + ba.before.headacheDays + '</td><td>' + ba.after.headacheDays + '</td></tr>' +
-        '<tr><th scope="row">Dage med svar</th><td>' + ba.before.answeredDays + '</td><td>' + ba.after.answeredDays + '</td></tr>' +
-        '<tr><th scope="row">Dage uden svar</th><td>' + ba.before.missingDays + '</td><td>' + ba.after.missingDays + '</td></tr>' +
-        '<tr><th scope="row">Medicindage</th><td>' + ba.before.medDays + '</td><td>' + ba.after.medDays + '</td></tr></tbody></table>' +
-        '<p class="muted small">Tallene viser kun, hvad der er registreret før og efter. De siger ikke, om ændringen har haft en virkning; hovedpine svinger også af sig selv.</p></section>';
-    });
-
     h += '<a class="btn big" href="#/laege">Oversigt til lægen</a>';
     return h;
   }
@@ -827,58 +809,192 @@
       '<p><strong>Drøft dit forbrug med lægen. Stop eller ændr ikke din behandling på egen hånd.</strong></p>';
   }
 
-  function factorCard(f, keys) {
-    const tpl = factorTpl(f); if (!tpl) return '';
+  function patternsNav(sub) {
+    const items = [['', 'Faktorer'], ['test', 'Test en ændring'], ['tal', 'Hovedpine og medicin']];
+    return '<nav class="subnav" aria-label="Mønstre">' + items.map(([k, l]) => '<a href="#/moenstre' + (k ? '/' + k : '') + '" class="choice' + ((sub || '') === k ? ' on' : '') + '"' + ((sub || '') === k ? ' aria-current="page"' : '') + '>' + l + '</a>').join('') + '</nav>';
+  }
+  function viewPatterns(sub, arg) {
+    if (sub === 'faktor') return viewFactorDetail(arg);
+    const h = '<h1>Mønstre</h1>' + patternsNav(sub);
+    if (sub === 'test') return h + viewTests();
+    if (sub === 'tal') return h + viewOverview();
+    return h + viewTriggers();
+  }
+  function analysisKeys() {
+    const firsts = S.factors.map(L.factorFirstDay).filter(Boolean).sort();
+    if (!firsts.length) return [];
+    return L.rangeKeys(firsts[0], today());
+  }
+  function runAnalysis() {
+    const keys = analysisKeys();
+    const fw = S.factors.map((f) => ({ factor: f, tpl: factorTpl(f) })).filter((x) => x.tpl);
+    return { keys, res: L.patternAnalysis(fw, keys, idx) };
+  }
+  const pct = (x) => x === null ? '–' : Math.round(x * 100) + '\u00a0%';
+  const CLS_TXT = { clear: 'Tydelig forskel i dine data', possible: 'Mulig forskel – værd at teste', none: 'Ingen tydelig forskel', few: 'For få data endnu' };
+  function patternRow(r, withLinks) {
+    return '<li class="pat"><p class="pat-h"><strong>' + esc(r.aLabel) + '</strong>' + (r.cls === 'clear' || r.cls === 'possible' ? ' <span class="badge b-' + r.cls + '">' + esc(CLS_TXT[r.cls]) + '</span>' : '') + '</p>' +
+      '<p>Ny hovedpine på <strong>' + r.kA + ' af ' + r.nA + '</strong> dage (' + pct(r.rateA) + ').<br><span class="muted">' + esc(r.bLabel) + ': ' + r.kB + ' af ' + r.nB + ' dage (' + pct(r.rateB) + ').</span></p>' +
+      (withLinks ? '<p class="small links"><a href="#/moenstre/faktor/' + esc(r.factorId) + '">Se tidslinje</a><button type="button" class="linkbtn" data-act="exp-prefill" data-id="' + esc(r.factorId) + '" data-dir="' + (r.direction === 'worse' ? (LOWISH.includes(r.contrast) ? 'up' : 'down') : (LOWISH.includes(r.contrast) ? 'down' : 'up')) + '">Test en ændring</button></p>' : '') +
+      '</li>';
+  }
+  function viewTriggers() {
+    if (!S.factors.length) return '<p>Du følger ingen faktorer endnu. <a href="#/mere/faktorer">Vælg faktorer</a></p>';
+    const { keys, res } = runAnalysis();
+    const rows = res.rows;
+    const worse = rows.filter((r) => (r.cls === 'clear' || r.cls === 'possible') && r.direction === 'worse').sort((a, b) => a.q - b.q);
+    const better = rows.filter((r) => (r.cls === 'clear' || r.cls === 'possible') && r.direction === 'better').sort((a, b) => a.q - b.q);
+    const none = rows.filter((r) => r.cls === 'none');
+    const few = rows.filter((r) => r.cls === 'few');
+    let h = '<p>' + esc('Bygger på alle dine data: ' + keys.length + ' dage fra ' + L.fmtDate(keys[0]) + '.') + ' Tallene viser, hvor ofte der kom <strong>ny</strong> hovedpine dagen efter (søvn og hedeture: samme dag). Det er sammenhænge i dine data, ikke beviser for årsager.</p>' +
+      '<details><summary>Sådan skal tallene læses</summary><ul class="small">' +
+      '<li>Det er sammenhænge i dine egne data – ikke beviser for årsager. Ting, der følges ad, kan ikke skilles ad her.</li>' +
+      '<li>Kun dage efter en hovedpinefri dag tæller med, så en ny hovedpine kan skelnes fra en, der fortsætter.</li>' +
+      '<li>"Tydelig forskel" holder også efter korrektion for, at mange faktorer testes på én gang. "Mulig forskel" kan sagtens være tilfældig.</li>' +
+      '<li>Der kræves mindst ' + L.PATTERN.MIN_GROUP + ' sammenlignelige dage i hver gruppe og ' + L.PATTERN.MIN_EVENTS + ' nye hovedpiner. Det tager ofte flere måneder.</li>' +
+      '<li>Den bedste prøve er at skrue på én ting i 3–4 uger under "Test en ændring".</li></ul></details>';
+    if (!res.tests) h += '<div class="note"><p>Der er endnu ikke nok data til at sammenligne. Det er helt normalt i starten – bliv ved med at registrere faktorerne, også på de gode dage. Indtil da kan du se tidslinjen for hver faktor herunder.</p></div>';
+    h += '<section class="card"><h2>Mulige dårlige for dig</h2>' + (worse.length ? '<ul class="plain pats">' + worse.map((r) => patternRow(r, true)).join('') + '</ul>' : '<p class="muted">Ingen endnu.</p>') + '</section>';
+    h += '<section class="card"><h2>Mulige gode for dig</h2>' + (better.length ? '<ul class="plain pats">' + better.map((r) => patternRow(r, true)).join('') + '</ul>' : '<p class="muted">Ingen endnu.</p>') + '</section>';
+    if (none.length) h += '<details class="card"><summary>Ingen tydelig forskel (' + none.length + ')</summary><p class="small muted">"Ingen tydelig forskel i dine registreringer" er et helt legitimt resultat.</p><ul class="plain pats">' + none.map((r) => patternRow(r, false)).join('') + '</ul></details>';
+    if (few.length) h += '<details class="card"><summary>For få data endnu (' + few.length + ')</summary><ul class="plain pats">' + few.map((r) => patternRow(r, false)).join('') + '</ul></details>';
+    h += '<h2>Alle faktorer</h2><ul class="menu">' + S.factors.slice().sort((a, b) => (a.order || 0) - (b.order || 0)).map((f) => '<li><a href="#/moenstre/faktor/' + esc(f.id) + '"><span>' + esc(f.name) + (L.factorActiveOn(f, today()) ? '' : ' (slået fra)') + '</span><span class="muted small">Tidslinje og tal</span></a></li>').join('') + '</ul>';
+    return h;
+  }
+  function viewFactorDetail(id) {
+    const f = S.factors.find((x) => x.id === id);
+    if (!f) return back('#/moenstre', 'Mønstre') + '<h1>Faktoren findes ikke</h1>';
+    const tpl = factorTpl(f);
+    const { res } = runAnalysis();
+    const rows = res.rows.filter((r) => r.factorId === id);
     const optTxt = Object.fromEntries(tpl.options);
-    const short = (v) => v === undefined ? '' : v === 'unknown' ? '?' : shortLabel(tpl, v);
-    const vk = keys.filter((k) => L.compareKeys(k, f.activatedOn) >= 0 && (!f.deactivatedOn || L.compareKeys(k, f.deactivatedOn) < 0));
-    if (!vk.length) return '';
-    let h = '<section class="card"><h2>' + esc(f.name) + (f.deactivatedOn ? ' (ikke aktiv)' : '') + '</h2>' +
-      '<p class="muted small">Fulgt fra ' + esc(L.fmtDate(f.activatedOn)) + '. Spørgsmål: "' + esc(f.question) + '"</p>';
-    if (f.suspicion) h += '<p class="small">Din mistanke, da du startede: "' + esc(f.suspicion) + '"</p>';
-    // Tidslinje: hovedpine og faktor side om side, uge for uge.
-    const tl = vk.slice(-28);
-    const startPad = (L.parseKey(tl[0]).getDay() + 6) % 7;
-    h += '<div class="tl" aria-label="Tidslinje for ' + esc(f.name) + ' og hovedpine">' + ['man', 'tir', 'ons', 'tor', 'fre', 'lør', 'søn'].map((w) => '<div class="cal-h" aria-hidden="true">' + w + '</div>').join('');
-    for (let i = 0; i < startPad; i++) h += '<div class="tl-c empty" aria-hidden="true"></div>';
-    tl.forEach((k) => {
-      const dv = L.deriveDay(k, idx);
-      const v = (dv.day && dv.day.factors) ? dv.day.factors[f.id] : undefined;
-      const hs = { yes: 'H', no: '–', unknown: '?', uncertain: '?', missing: '' }[dv.headache];
-      const lab = L.fmtDate(k) + ': ' + HEADACHE_TXT[dv.headache].toLowerCase() + '; ' + f.name.toLowerCase() + ': ' + (v === undefined ? 'ikke besvaret' : v === 'unknown' ? 'ved ikke' : (optTxt[v] || v).toLowerCase());
-      h += '<div class="tl-c h-' + dv.headache + '" role="img" aria-label="' + esc(lab) + '"><span class="dn">' + L.parseKey(k).getDate() + '</span><span class="sym">' + hs + '</span><span class="fv">' + esc(short(v)) + '</span></div>';
-    });
-    h += '</div><p class="muted small">Øverst: H = hovedpine, – = ingen. Nederst: ' + esc(tpl.options.map(([v, l]) => shortLabel(tpl, v) + ' = ' + l.toLowerCase()).join(', ')) + ', ? = ved ikke.</p>';
-
-    const cmp = L.factorComparison(Object.assign({}, f, { lag: tpl.lag, groupA: tpl.groupA, groupB: tpl.groupB, groupALabel: tpl.groupALabel, groupBLabel: tpl.groupBLabel }), vk, idx);
-    h += '<h3>Enkel sammenligning</h3><p class="muted small">' + esc(tpl.lag === 0 ? 'Svaret for natten eller døgnet op til en dag sammenlignes med, om der kom ny hovedpine den dag.' : 'Svaret for en dag sammenlignes med, om der kom ny hovedpine dagen efter.') + ' Kun dage efter en hovedpinefri dag bruges.</p>';
-    if (cmp.enough) {
-      h += '<div class="cmp"><p><span class="muted">' + esc(cmp.groupA.label) + '</span><br><strong>Ny hovedpine på ' + cmp.groupA.newHeadache + ' af ' + cmp.groupA.n + ' sammenlignelige dage</strong></p>' +
-        '<p><span class="muted">' + esc(cmp.groupB.label) + '</span><br><strong>Ny hovedpine på ' + cmp.groupB.newHeadache + ' af ' + cmp.groupB.n + ' sammenlignelige dage</strong></p></div>' +
-        '<p class="small">Det er beskrivende tal fra dine egne registreringer, ikke en årsag. Små tal kan skyldes tilfældigheder, og tidlige symptomer kan ændre det, du gør. "Ingen tydelig sammenhæng i dine registreringer" er et helt legitimt resultat.</p>';
-    } else {
-      h += '<p>Der er endnu ikke nok sammenlignelige dage til en sammenligning (' + esc(cmp.groupA.label.toLowerCase()) + ': ' + cmp.groupA.n + ', ' + esc(cmp.groupB.label.toLowerCase()) + ': ' + cmp.groupB.n + '; ny hovedpine i alt: ' + (cmp.groupA.newHeadache + cmp.groupB.newHeadache) + '). Der kræves mindst ' + cmp.minGroup + ' dage i hver gruppe og mindst ' + cmp.minEvents + ' nye hovedpiner. Indtil da viser appen kun tidslinjen.</p>';
+    let h = back('#/moenstre', 'Mønstre') + '<h1>' + esc(f.name) + '</h1><p class="muted small">' + esc(tpl.hint) + ' Fulgt fra ' + esc(L.fmtDate(L.factorFirstDay(f))) + '.</p>';
+    const keys = L.rangeKeys(L.addDays(today(), -27), today()).filter((k) => L.factorActiveOn(f, k));
+    if (keys.length) {
+      const startPad = (L.parseKey(keys[0]).getDay() + 6) % 7;
+      h += '<h2>Seneste 4 uger</h2><div class="tl" aria-label="Tidslinje">' + ['man', 'tir', 'ons', 'tor', 'fre', 'lør', 'søn'].map((w) => '<div class="cal-h" aria-hidden="true">' + w + '</div>').join('');
+      for (let i = 0; i < startPad; i++) h += '<div class="tl-c empty" aria-hidden="true"></div>';
+      keys.forEach((k) => {
+        const dv = L.deriveDay(k, idx);
+        const v = dv.day && dv.day.factors ? dv.day.factors[f.id] : undefined;
+        const hs = { yes: 'H', no: '–', unknown: '?', uncertain: '?', missing: '' }[dv.headache];
+        const lab = L.fmtDate(k) + ': ' + HEADACHE_TXT[dv.headache].toLowerCase() + '; ' + f.name.toLowerCase() + ': ' + (v === undefined ? 'ikke besvaret' : v === 'unknown' ? 'ved ikke' : (optTxt[v] || v).toLowerCase());
+        h += '<div class="tl-c h-' + dv.headache + '" role="img" aria-label="' + esc(lab) + '"><span class="dn">' + L.parseKey(k).getDate() + '</span><span class="sym">' + hs + '</span><span class="fv">' + esc(v === undefined ? '' : v === 'unknown' ? '?' : (tpl.short[v] || v)) + '</span></div>';
+      });
+      h += '</div><p class="muted small">Øverst: H = hovedpine, – = ingen. Nederst: ' + esc(tpl.options.map(([v, l]) => tpl.short[v] + ' = ' + l.toLowerCase()).join(', ')) + ', ? = ved ikke.' + (tpl.lag ? ' Husk: faktoren sammenlignes med dagen efter.' : '') + '</p>';
     }
-    const ex = cmp.excluded;
-    const exTxt = [];
-    if (ex.previousNotFree) exTxt.push(ex.previousNotFree + ' efter en dag med hovedpine eller uden svar');
-    if (ex.outcomeMissing) exTxt.push(ex.outcomeMissing + ' uden svar om hovedpine');
-    if (ex.factorMissing + ex.factorUnknown) exTxt.push((ex.factorMissing + ex.factorUnknown) + ' hvor ' + f.name.toLowerCase() + ' manglede eller var "ved ikke"');
-    if (ex.notCollected) exTxt.push(ex.notCollected + ' før faktoren blev fulgt');
-    if (exTxt.length) h += '<p class="muted small">Ikke med i sammenligningen: ' + esc(exTxt.join('; ')) + '.</p>';
-    return h + '</section>';
+    h += '<h2>Sammenligning over hele perioden</h2><ul class="plain pats">' + rows.map((r) => {
+      const ex = r.excluded;
+      return patternRow(r, false).replace('</li>', '<p class="small muted">' + esc(CLS_TXT[r.cls]) + '. Ikke med: ' + (ex.previousNotFree + ex.outcomeMissing) + ' dage efter hovedpine eller uden svar, ' + (ex.factorMissing + ex.factorUnknown) + ' uden svar om faktoren.</p></li>');
+    }).join('') + '</ul>';
+    h += '<button type="button" class="btn" data-act="exp-prefill" data-id="' + esc(f.id) + '" data-dir="down">Test en ændring med ' + esc(f.name.toLowerCase()) + '</button>';
+    return h;
   }
-  function shortLabel(tpl, v) {
-    const map = { lt6: '<6', '6to8': '6–8', gt8: '>8', good: 'G', mid: 'M', poor: 'D', yes: 'J', no: 'N', less: '−', usual: '=', more: '+', none: '0', '1to2': '1–2', '3plus': '3+', low: 'L', some: 'N', high: 'M', much: 'M' };
-    if (tpl.type === 'stress') return { low: 'L', some: 'N', high: 'M' }[v] || v;
-    if (tpl.type === 'hotflash') return { no: 'N', some: 'L', much: 'M' }[v] || v;
-    return map[v] || v;
+  function experiments() { return S.events.filter((e) => e.kind === 'experiment').sort((a, b) => a.date < b.date ? 1 : -1); }
+  function activeExperiment() {
+    return experiments().find((e) => !L.experimentAnalysis(e, today(), idx, null).finished) || null;
+  }
+  function distTxt(tpl, dist) {
+    if (!tpl) return '';
+    const parts = tpl.options.filter(([v]) => dist[v]).map(([v, l]) => l + ' ' + dist[v]);
+    if (dist.unknown) parts.push('ved ikke ' + dist.unknown);
+    return parts.length ? parts.join(' · ') : 'ingen svar';
+  }
+  function expResultHtml(e) {
+    const f = e.factorId ? S.factors.find((x) => x.id === e.factorId) : null;
+    const tpl = f ? factorTpl(f) : null;
+    const a = L.experimentAnalysis(e, today(), idx, f);
+    const B = a.before, D = a.during;
+    let h = '<table class="tbl wide-first"><thead><tr><th></th><th scope="col">Før (' + B.days + ' d)</th><th scope="col">Under (' + D.days + ' d)</th></tr></thead><tbody>' +
+      '<tr><th scope="row">Hovedpinedage</th><td>' + B.headacheDays + ' af ' + B.answeredDays + '</td><td>' + D.headacheDays + ' af ' + D.answeredDays + '</td></tr>' +
+      '<tr><th scope="row">Dage uden svar</th><td>' + B.missingDays + '</td><td>' + D.missingDays + '</td></tr>' +
+      '<tr><th scope="row">Medicindage</th><td>' + B.medDays + '</td><td>' + D.medDays + '</td></tr></tbody></table>';
+    if (tpl) h += '<p class="small"><strong>' + esc(f.name) + '</strong> før: ' + esc(distTxt(tpl, B.factorDist)) + '.<br>Under: ' + esc(distTxt(tpl, D.factorDist)) + '.</p>';
+    if (!a.finished) {
+      h += '<p class="small muted">Vent med at konkludere, til testen er slut.</p>';
+    } else if (B.answeredDays < 14 || D.answeredDays < 14) {
+      h += '<p>For få dage med svar til at sige noget om forskellen.</p>';
+    } else {
+      const rb = B.headacheDays / B.answeredDays, rd = D.headacheDays / D.answeredDays;
+      h += '<p><strong>' + (rd < rb ? 'Færre' : rd > rb ? 'Flere' : 'Lige så mange') + ' hovedpinedage under testen</strong> (' + pct(rd) + ' mod ' + pct(rb) + ' af dagene med svar).</p>' +
+        '<p class="small">' + (a.p !== null && a.p < 0.05 ? 'Forskellen er så stor, at den næppe kun er tilfældig. Den kan stadig skyldes naturlige udsving eller andre ændringer i perioden.' : 'Forskellen kan sagtens være tilfældig.') + ' Den bliver mere troværdig, hvis billedet vender, når du skruer tilbage igen.</p>';
+    }
+    return h;
+  }
+  function viewTests() {
+    const act = activeExperiment();
+    let h = '<p>Den bedste måde at finde ud af, hvad der virker for dig: skru op eller ned for <strong>én</strong> ting i 3–4 uger, og registrér som sædvanligt. Appen sammenligner med lige så mange dage før.</p>' +
+      '<details><summary>Godt at vide</summary><ul class="small"><li>Én ændring ad gangen – ellers kan man ikke se, hvad der gjorde forskellen.</li><li>Hovedpine svinger af sig selv. Starter man en test i en dårlig periode, ser næsten alt ud til at hjælpe.</li><li>Gentag gerne: skru tilbage bagefter, og se om billedet vender.</li><li>Lav ikke om på din medicin som en test. Det skal aftales med lægen.</li><li>Prøv aldrig bevidst at fremprovokere hovedpine.</li></ul></details>';
+    if (act) {
+      const a = L.experimentAnalysis(act, today(), idx, null);
+      h += '<section class="card"><h2>I gang: ' + esc(act.title) + '</h2><p>Dag ' + a.daysDone + ' af ' + a.length + ' (startede ' + esc(L.fmtDate(act.date)) + ').</p>' + expResultHtml(act) +
+        '<button type="button" class="btn" data-act="exp-end" data-id="' + act.id + '">Afslut testen nu</button><button type="button" class="btn danger" data-act="exp-delete" data-id="' + act.id + '">Slet testen</button></section>';
+    } else {
+      const pf = expPrefill || {};
+      const facs = activeFactorsOn(today());
+      h += '<section class="card"><h2>Start en test</h2><form id="exp-form" class="stack">' +
+        '<label class="field">Hvad vil du ændre? <select name="factorId"><option value="">Andet (skriv selv herunder)</option>' + facs.map((f) => '<option value="' + esc(f.id) + '"' + (pf.factorId === f.id ? ' selected' : '') + '>' + esc(f.name) + '</option>').join('') + '</select></label>' +
+        '<fieldset class="field"><legend>Retning</legend><label class="check"><input type="radio" name="dir" value="down"' + (pf.dir !== 'up' ? ' checked' : '') + '> Skru ned (mindre)</label><label class="check"><input type="radio" name="dir" value="up"' + (pf.dir === 'up' ? ' checked' : '') + '> Skru op (mere)</label></fieldset>' +
+        '<label class="field">Kort beskrivelse (valgfrit) <input type="text" name="title" maxlength="60" placeholder="fx Mobilen væk efter kl. 20"></label>' +
+        '<fieldset class="field"><legend>Varighed</legend><label class="check"><input type="radio" name="len" value="21"> 3 uger</label><label class="check"><input type="radio" name="len" value="28" checked> 4 uger</label></fieldset>' +
+        '<p class="muted small">Testen starter i dag.</p><p class="error" id="exp-err" role="alert"></p><button class="btn big primary" type="submit">Start testen i dag</button></form></section>';
+    }
+    const done = experiments().filter((e) => e !== act);
+    if (done.length) {
+      h += '<h2>Afsluttede test</h2>' + done.map((e) => '<section class="card"><h3>' + esc(e.title) + '</h3><p class="muted small">' + esc(L.fmtDateShort(e.date)) + ', ' + (e.length || 28) + ' dage.</p>' + expResultHtml(e) +
+        (act ? '' : '<button type="button" class="btn" data-act="exp-reverse" data-id="' + e.id + '">Test det modsatte nu</button>') + '<button type="button" class="btn ghost" data-act="exp-delete" data-id="' + e.id + '">Slet</button></section>').join('');
+    }
+    return h;
+  }
+  async function startExperiment(factorId, dir, title, len) {
+    if (activeExperiment()) { toast('Der kører allerede en test. Afslut den først.'); return false; }
+    const f = factorId ? S.factors.find((x) => x.id === factorId) : null;
+    const tpl = f ? factorTpl(f) : null;
+    const noun = tpl ? (tpl.noun || tpl.yesPhrase || f.name.toLowerCase()) : '';
+    const t = title || (f ? (dir === 'up' ? 'Mere ' : 'Mindre ') + noun : '');
+    if (!t) return false;
+    await save('events', stamp({ id: uid(), kind: 'experiment', date: today(), length: len || 28, factorId: f ? f.id : null, direction: dir, title: t.charAt(0).toUpperCase() + t.slice(1), note: '' }));
+    expPrefill = null;
+    toast('Testen er startet. Registrér som sædvanligt – også ' + (f ? f.name.toLowerCase() : 'faktorerne') + '.');
+    return true;
+  }
+  async function submitExperiment(form) {
+    const fd = new FormData(form);
+    const factorId = fd.get('factorId') || null;
+    const title = String(fd.get('title') || '').trim();
+    if (!factorId && !title) { form.querySelector('#exp-err').textContent = 'Vælg en faktor, eller skriv hvad du vil ændre.'; return; }
+    if (await startExperiment(factorId, fd.get('dir') === 'up' ? 'up' : 'down', title, Number(fd.get('len')) === 21 ? 21 : 28)) render();
   }
 
+  function factorsSection(key, isToday) {
+    const facs = activeFactorsOn(key);
+    if (!facs.length) return '<section class="q"><h2>Dagens faktorer</h2><p class="muted">Ingen faktorer er slået til. <a href="#/mere/faktorer">Vælg faktorer</a></p></section>';
+    let h = '<section class="q factors"><h2>Dagens faktorer</h2><p class="muted small">' + (isToday ? 'I dag' : 'Denne dag') + ' i forhold til en almindelig dag for dig. Spring over, hvis du ikke ved det.</p>';
+    facs.forEach((f) => {
+      const tpl = factorTpl(f);
+      h += '<div class="frow"><div class="flabel">' + esc(f.name) + (tpl.lag === 0 ? ' <span class="muted small">(natten/døgnet op til)</span>' : '') + '</div>' +
+        choice('factor:' + f.id, tpl.options.concat([['unknown', '?', 'Ved ikke']]), F.factors[f.id] || null, { label: f.name, cls: 'fchoices' }) + '</div>';
+    });
+    const rest = facs.filter((f) => !F.factors[f.id] && factorTpl(f).normal);
+    if (rest.length) h += '<button type="button" class="btn" data-act="factors-rest">Resten var som normalt (' + rest.length + ')</button>';
+    h += '<p class="muted small"><a href="#/mere/faktorer">Slå faktorer til og fra</a></p></section>';
+    return h;
+  }
+  async function ensureDefaultFactors() {
+    if (demo || setting('factorsInit', false)) return;
+    if (!S.factors.length) {
+      const t = today();
+      const recs = C.FACTOR_CATALOG.filter((x) => x.defaultOn).map((x, i) => stamp({ id: uid(), type: x.type, name: x.name, periods: [{ from: t, to: null }], order: i }));
+      await store.putMany('factors', recs);
+      S.factors.push(...recs);
+      rebuild();
+    }
+    await setSetting('factorsInit', true);
+  }
   /* ================= OVERSIGT TIL LÆGEN ================= */
   function viewReport() {
     const pk = periodKeys(reportPeriod);
-    let h = '<div class="no-print">' + back('#/overblik', 'Overblik') + '<h1>Oversigt til lægen</h1>' + periodPicker(reportPeriod, 'rp-period') +
+    let h = '<div class="no-print">' + back('#/moenstre/tal', 'Mønstre') + '<h1>Oversigt til lægen</h1>' + periodPicker(reportPeriod, 'rp-period') +
       '<label class="field">Din vigtigste note eller dit spørgsmål til lægen <textarea id="doc-note" rows="3" maxlength="600" data-setting="doctorNote">' + esc(setting('doctorNote', '')) + '</textarea></label>' +
       '<label class="field">Navn øverst på oversigten (valgfrit) <input type="text" id="doc-name" maxlength="80" data-setting="reportName" value="' + esc(setting('reportName', '')) + '"></label>' +
       '<button class="btn big primary" data-act="print">Udskriv eller gem som PDF</button>' +
@@ -909,20 +1025,18 @@
       evs.forEach((e) => { h += '<li>' + esc(L.fmtDateShort(e.date)) + ' – ' + esc(EVENT_KIND[e.kind] || 'Begivenhed') + ': ' + esc(e.title) + (e.note ? ' (' + esc(e.note) + ')' : '') + '</li>'; });
       h += '</ul>';
     }
-    const facs = S.factors.filter((f) => !f.deactivatedOn || f.deactivatedOn >= from);
-    if (facs.length) {
-      h += '<h3>Egne observationer (beskrivende)</h3><ul>';
-      facs.forEach((f) => {
-        const tpl = factorTpl(f); if (!tpl) return;
-        const vk = pk.keys.filter((k) => L.compareKeys(k, f.activatedOn) >= 0 && (!f.deactivatedOn || L.compareKeys(k, f.deactivatedOn) < 0));
-        const cmp = L.factorComparison(Object.assign({}, f, { lag: tpl.lag, groupA: tpl.groupA, groupB: tpl.groupB, groupALabel: tpl.groupALabel, groupBLabel: tpl.groupBLabel }), vk, idx);
-        h += '<li>' + esc(f.name) + ' fulgt fra ' + esc(L.fmtDateShort(f.activatedOn)) + '. ' + (cmp.enough ? esc(cmp.groupA.label) + ': ny hovedpine ' + cmp.groupA.newHeadache + '/' + cmp.groupA.n + ' dage; ' + esc(cmp.groupB.label.toLowerCase()) + ': ' + cmp.groupB.newHeadache + '/' + cmp.groupB.n + ' dage.' : 'For få sammenlignelige dage til sammenligning.') + '</li>';
-      });
-      h += '</ul>';
+    if (S.factors.length) {
+      const { keys: ak, res } = runAnalysis();
+      const shown = res.rows.filter((r) => r.cls === 'clear' || r.cls === 'possible').sort((x, y) => x.q - y.q).slice(0, 6);
+      h += '<h3>Egne faktorer (beskrivende, ' + ak.length + ' dage fra ' + esc(L.fmtDateShort(ak[0])) + ')</h3>';
+      h += shown.length ? '<ul>' + shown.map((r) => '<li>' + esc(r.aLabel) + ': ny hovedpine ' + r.kA + '/' + r.nA + ' dage; ' + esc(r.bLabel.toLowerCase()) + ': ' + r.kB + '/' + r.nB + ' (' + (r.cls === 'clear' ? 'tydelig forskel efter korrektion for mange test' : 'mulig forskel') + ').</li>').join('') + '</ul>'
+        : '<p>Ingen tydelige sammenhænge i registreringerne endnu (' + res.tests + ' sammenligninger med nok data).</p>';
+      const exps = experiments().filter((e) => e.date <= to);
+      if (exps.length) h += '<p>Test af ændringer: ' + exps.map((e) => { const x = L.experimentAnalysis(e, today(), idx, null); return esc(e.title) + ' fra ' + esc(L.fmtDateShort(e.date)) + ': hovedpinedage ' + x.before.headacheDays + '/' + x.before.answeredDays + ' før, ' + x.during.headacheDays + '/' + x.during.answeredDays + ' under' + (x.finished ? '' : ' (i gang)'); }).join('; ') + '.</p>';
     }
     const note = setting('doctorNote', '');
     if (note) h += '<h3>Patientens note</h3><p class="r-note">' + esc(note) + '</p>';
-    h += '<footer>Lavet med en privat hovedpinedagbog. Migrænemarkeringer er patientens egne vurderinger; appen stiller ingen diagnose. Tallene er beskrivende og ikke opskaleret; dage uden svar er angivet.</footer>';
+    h += '<footer>Lavet med en privat hovedpinedagbog. Migrænemarkeringer er patientens egne vurderinger; appen stiller ingen diagnose. Tallene er beskrivende og ikke opskaleret; dage uden svar er angivet. Sammenhænge mellem faktorer og hovedpine er ikke beviser for årsager.</footer>';
     return h;
   }
   function reportCalendar(keys, st) {
@@ -938,7 +1052,8 @@
   }
 
   /* ================= MERE ================= */
-  const EVENT_KIND = { treatment: 'Behandling', exercise: 'Ny øvelse', change: 'Ændring jeg følger', medchange: 'Medicinændring', other: 'Andet' };
+  const EVENT_KIND = { treatment: 'Behandling', exercise: 'Ny øvelse', medchange: 'Medicinændring', other: 'Andet', change: 'Ændring jeg følger', experiment: 'Test af ændring' };
+  const EVENT_FORM_KINDS = ['treatment', 'exercise', 'medchange', 'other'];
   const PROFILE_CAT = { diagnosis: 'Lægestillet diagnose', menopause: 'Menopause-status', fixedmed: 'Fast medicin', hormone: 'Hormonbehandling', supplement: 'Vitamin eller kosttilskud', other: 'Andet' };
 
   function viewMore(sub) {
@@ -958,8 +1073,8 @@
     }
     const items = [
       ['#/mere/medicin', 'Min medicinliste', activeMeds().length ? L.plural(activeMeds().length, 'præparat', 'præparater') : 'Tom'],
-      ['#/mere/faktorer', 'Det følger jeg lige nu', S.factors.filter((f) => !f.deactivatedOn).map((f) => f.name).join(', ') || 'Intet'],
-      ['#/mere/begivenheder', 'Behandlinger og ændringer', 'Fysioterapi, nye øvelser, "følg en ændring"'],
+      ['#/mere/faktorer', 'Mine faktorer', L.plural(S.factors.filter((f) => L.factorActiveOn(f, today())).length, 'faktor slået til', 'faktorer slået til')],
+      ['#/mere/begivenheder', 'Behandlinger og begivenheder', 'Fysioterapi, kiropraktor, nye øvelser'],
       ['#/mere/baggrund', 'Baggrundsoplysninger', 'Frivilligt'],
       ['#/laege', 'Oversigt til lægen', 'Udskriv eller gem som PDF'],
       ['#/mere/paamindelse', 'Påmindelse i min kalender', settingRemText()],
@@ -1014,50 +1129,68 @@
 
   /* ---------- Observationsfaktorer ---------- */
   function viewFactors() {
-    const active = S.factors.filter((f) => !f.deactivatedOn);
-    const old = S.factors.filter((f) => f.deactivatedOn);
-    let h = back('#/mere', 'Mere') + '<h1>Det følger jeg lige nu</h1>' +
-      '<p>Her kan du vælge noget, du gerne vil holde øje med, fx søvn. Du svarer på ét kort spørgsmål, når du registrerer dagen – også på de gode dage, for ellers kan man ikke sammenligne.</p>' +
-      '<details><summary>Godt at vide, før du starter</summary>' +
-      '<p>Listen er valgmuligheder, ikke dokumenterede årsager. Det, du observerer, er ikke det samme som en årsag.</p>' +
-      '<p>Træthed, trang til bestemt mad, gaben og nakkegener kan være tidlige tegn på et anfald, der allerede er på vej. Man kan også ændre det, man gør, fordi man allerede er utilpas. Det kan få noget til at ligne en udløsende faktor, selv om det ikke er det.</p>' +
-      '<p>Start med én ting. Otte uger kan være en nyttig periode, men giver ingen garanti for et tydeligt mønster. "Ingen tydelig sammenhæng" er også et resultat.</p>' +
-      '<p>Appen giver ingen råd om at undgå bestemte ting og opfordrer aldrig til at fremprovokere hovedpine.</p></details>';
-    if (active.length) {
-      h += '<h2>Aktive</h2><ul class="plain">' + active.map((f) => '<li class="card"><strong>' + esc(f.name) + '</strong><br><span class="small">"' + esc(f.question) + '"</span><br><span class="muted small">Fra ' + esc(L.fmtDate(f.activatedOn)) + '. ' + esc(f.definition) + '</span>' + (f.suspicion ? '<br><span class="small">Din mistanke: "' + esc(f.suspicion) + '"</span>' : '') + '<br><button class="btn" data-act="factor-stop" data-id="' + f.id + '">Stop med at følge</button></li>').join('') + '</ul>';
-    }
-    if (active.length < MAX_FACTORS) {
-      h += '<h2>' + (active.length ? 'Følg én ting mere (højst to)' : 'Vælg én ting at følge') + '</h2>' + (active.length ? '<p class="muted small">Vi anbefaler at have én ting ad gangen, så registreringen forbliver kort.</p>' : '') +
-        '<form id="factor-form" class="stack"><fieldset class="field"><legend>Hvad vil du følge?</legend>' +
-        C.FACTOR_TEMPLATES.filter((t) => !active.some((f) => f.type === t.type && !t.custom)).map((t, i) => '<label class="check"><input type="radio" name="type" value="' + t.type + '"' + (i === 0 ? ' required' : '') + '> ' + esc(t.name) + '<span class="muted small"> – ' + esc(t.custom ? 'du vælger selv, fx strikning' : t.question) + '</span></label>').join('') +
-        '</fieldset><label class="field">Hvis selvvalgt aktivitet: skriv den i datid, fx "strikket" <input type="text" name="custom" list="act-sugg" maxlength="40"></label>' +
-        '<datalist id="act-sugg">' + C.FACTOR_TEMPLATES.find((t) => t.custom).suggestions.map((s) => '<option value="' + esc(s) + '">').join('') + '</datalist>' +
-        '<label class="field">Din mistanke lige nu (valgfrit) <input type="text" name="suspicion" maxlength="200" placeholder="fx Jeg tror, dårlig søvn giver hovedpine"></label>' +
-        '<p class="muted small">Mistanken gemmes for sig og blandes ikke med dine registreringer. Faktoren følges fra i dag; tidligere dage udfyldes ikke bagud.</p>' +
-        '<p class="error" id="fac-err" role="alert"></p><button class="btn big primary" type="submit">Start i dag</button></form>';
-    }
-    if (old.length) h += '<h2>Tidligere fulgt</h2><ul class="plain">' + old.map((f) => '<li>' + esc(f.name) + ': ' + esc(L.fmtDate(f.activatedOn)) + ' – ' + esc(L.fmtDate(L.addDays(f.deactivatedOn, -1))) + '</li>').join('') + '</ul>';
+    const t = today();
+    const n = S.factors.filter((f) => L.factorActiveOn(f, t)).length;
+    let h = back('#/mere', 'Mere') + '<h1>Mine faktorer</h1>' +
+      '<p>Det, du registrerer hver dag. Slå til og fra efter behov. Historikken gemmes. En faktor følges kun fra den dag, den er slået til; tidligere dage udfyldes ikke bagud.</p>' +
+      '<p class="small"><strong>' + n + ' slået til.</strong>' + (n > 12 ? ' Mange faktorer gør registreringen længere og giver flere tilfældige "fund". Overvej at slå nogle fra.' : '') + '</p>' +
+      '<details><summary>Godt at vide</summary><p>Listen er valgmuligheder, ikke dokumenterede årsager.</p>' +
+      '<p>Faktorer, der følges ad, kan ikke skilles ad i statistikken: sidder du både meget foran tv og strikker samme aftener, kan appen ikke se, hvilken af dem der evt. betyder noget. Det kan en test af én ændring ad gangen.</p>' +
+      '<p>Træthed, trang til sødt og ømme nakkemuskler kan være tidlige tegn på et anfald, der allerede er på vej. Derfor sammenlignes dagens faktorer med hovedpine <em>dagen efter</em>.</p>' +
+      '<p>Appen giver ingen kostforbud og opfordrer aldrig til at fremprovokere hovedpine.</p></details>';
+    const groups = C.CATEGORIES.map((cat) => [cat, C.FACTOR_CATALOG.filter((x) => x.cat === cat).map((x) => ({ type: x.type, name: x.name, hint: x.hint, rec: S.factors.find((f) => f.type === x.type && !f.custom) }))]);
+    const own = S.factors.filter((f) => f.custom).map((f) => ({ type: f.type, name: f.name, hint: (f.kind === 'yesno' ? 'Ja eller nej' : 'Lidt, normalt eller meget'), rec: f }));
+    if (own.length) groups.push(['Egne', own]);
+    groups.forEach(([cat, items]) => {
+      h += '<h2>' + esc(cat) + '</h2><ul class="menu toggles">' + items.map((it) => {
+        const on = !!(it.rec && L.factorActiveOn(it.rec, t));
+        return '<li><button type="button" class="tog' + (on ? ' on' : '') + '" aria-pressed="' + on + '" data-act="factor-toggle" data-type="' + esc(it.type) + '">' +
+          '<span class="tname">' + esc(it.name) + '<span class="muted small">' + esc(it.hint) + '</span></span><span class="tstate">' + (on ? '✓ Til' : 'Fra') + '</span></button></li>';
+      }).join('') + '</ul>';
+    });
+    h += '<h2>Tilføj din egen faktor</h2><form id="custom-factor-form" class="stack">' +
+      '<label class="field">Navn <input type="text" name="name" required maxlength="40" placeholder="fx Havearbejde"></label>' +
+      '<fieldset class="field"><legend>Hvordan vil du svare?</legend><label class="check"><input type="radio" name="kind" value="level" checked> Lidt, normalt eller meget</label><label class="check"><input type="radio" name="kind" value="yesno"> Ja eller nej</label></fieldset>' +
+      '<p class="error" id="cf-err" role="alert"></p><button class="btn primary" type="submit">Tilføj og slå til fra i dag</button></form>';
     return h;
   }
-  async function submitFactor(form) {
-    const fd = new FormData(form);
-    const type = fd.get('type');
-    const tpl = C.FACTOR_TEMPLATES.find((t) => t.type === type);
-    const err = (m) => { form.querySelector('#fac-err').textContent = m; };
-    if (!tpl) return err('Vælg hvad du vil følge.');
-    if (S.factors.filter((f) => !f.deactivatedOn).length >= MAX_FACTORS) return err('Du kan højst følge to ting ad gangen.');
-    let name = tpl.name, question = tpl.question;
-    if (tpl.custom) {
-      const c = String(fd.get('custom') || '').trim();
-      if (!c) return err('Skriv aktiviteten, fx "strikket".');
-      name = L.cap(c); question = tpl.question.replace('{X}', c);
+  async function toggleFactor(type) {
+    const t = today();
+    const tpl = C.FACTOR_CATALOG.find((x) => x.type === type);
+    let rec = S.factors.find((f) => f.type === type);
+    if (!rec) {
+      if (!tpl) return;
+      rec = { id: uid(), type, name: tpl.name, periods: [{ from: t, to: null }], order: S.factors.length };
+      await save('factors', stamp(rec)); toast(tpl.name + ' er slået til fra i dag.'); render(); return;
     }
-    const f = stamp({ id: uid(), type, name, question, definition: tpl.definition, activatedOn: today(), deactivatedOn: null, suspicion: String(fd.get('suspicion') || '').trim() });
-    await save('factors', f);
-    toast('Du følger nu: ' + name + '. Spørgsmålet kommer med, når du registrerer dagen.');
+    const periods = L.factorPeriods(rec).map((p) => Object.assign({}, p));
+    const next = Object.assign({}, rec, { periods });
+    delete next.activatedOn; delete next.deactivatedOn;
+    if (L.factorActiveOn(rec, t)) {
+      const last = periods[periods.length - 1];
+      last.to = t; // slået fra fra og med i dag; tidligere svar bevares
+      if (last.to <= last.from) periods.pop();
+      if (!periods.length) { await remove('factors', rec.id); toast(rec.name + ' er slået fra.'); render(); return; }
+      toast(rec.name + ' er slået fra. Historikken er gemt.');
+    } else {
+      const last = periods[periods.length - 1];
+      if (last && last.to && last.to >= t) last.to = null;
+      else periods.push({ from: t, to: null });
+      toast(rec.name + ' er slået til fra i dag.');
+    }
+    await save('factors', stamp(next));
     render();
   }
-
+  async function submitCustomFactor(form) {
+    const fd = new FormData(form);
+    const name = String(fd.get('name') || '').trim();
+    if (!name) { form.querySelector('#cf-err').textContent = 'Skriv et navn.'; return; }
+    if (S.factors.some((f) => f.name.toLowerCase() === name.toLowerCase())) { form.querySelector('#cf-err').textContent = 'Der findes allerede en faktor med det navn.'; return; }
+    const rec = stamp({ id: uid(), type: 'custom-' + uid().slice(0, 8), custom: true, kind: fd.get('kind') === 'yesno' ? 'yesno' : 'level', name: name.slice(0, 40), periods: [{ from: today(), to: null }], order: S.factors.length });
+    await save('factors', rec);
+    toast(name + ' er tilføjet og slået til fra i dag.');
+    render();
+  }
   /* ---------- Begivenheder ---------- */
   function viewEvents(id, dateArg) {
     if (id) {
@@ -1066,17 +1199,17 @@
       return back('#/mere/begivenheder', 'Behandlinger og ændringer') + '<h1>' + (e ? 'Ret begivenhed' : 'Ny begivenhed') + '</h1>' +
         '<form id="event-form" class="stack" data-id="' + (e ? e.id : '') + '">' +
         '<label class="field">Dato <input type="date" name="date" required value="' + v.date + '"></label>' +
-        '<fieldset class="field"><legend>Type</legend>' + Object.entries(EVENT_KIND).map(([k, l]) => '<label class="check"><input type="radio" name="kind" value="' + k + '"' + (v.kind === k ? ' checked' : '') + '> ' + esc(l) + '</label>').join('') + '</fieldset>' +
+        '<fieldset class="field"><legend>Type</legend>' + EVENT_FORM_KINDS.map((k) => '<label class="check"><input type="radio" name="kind" value="' + k + '"' + (v.kind === k ? ' checked' : '') + '> ' + esc(EVENT_KIND[k]) + '</label>').join('') + '</fieldset>' +
         '<label class="field">Kort titel <input type="text" name="title" required maxlength="80" value="' + esc(v.title) + '" placeholder="fx Fysioterapeut, nakkeøvelser"></label>' +
         '<label class="field">Note (valgfrit) <textarea name="note" rows="2" maxlength="400">' + esc(v.note || '') + '</textarea></label>' +
-        '<p class="muted small">"Ændring jeg følger" er til noget, du bevidst ændrer, fx mindre skærm om aftenen. Overblik viser så tallene før og efter – uden at påstå en virkning.</p>' +
+        '<p class="muted small">Vil du bevidst skrue op eller ned for noget, så brug <a href="#/moenstre/test">Test en ændring</a> under Mønstre.</p>' +
         '<p class="error" id="ev-err" role="alert"></p><button class="btn big primary" type="submit">Gem</button>' +
         (e ? '<button class="btn danger" type="button" data-act="event-delete" data-id="' + e.id + '">Slet</button>' : '') + '</form>';
     }
-    const list = S.events.slice().sort((a, b) => a.date < b.date ? 1 : -1);
+    const list = S.events.filter((e) => e.kind !== 'experiment').sort((a, b) => a.date < b.date ? 1 : -1);
     return back('#/mere', 'Mere') + '<h1>Behandlinger og ændringer</h1><p>Noter fx fysioterapeut, kiropraktor, massør, tandlæge, nye øvelser eller en ændring, du vil følge. Det vises i kalenderen.</p>' +
       (list.length ? '<ul class="menu">' + list.map((e) => '<li><a href="#/mere/begivenheder/' + e.id + '"><span>' + esc(e.title) + '</span><span class="muted small">' + esc(L.fmtDateShort(e.date) + ' · ' + EVENT_KIND[e.kind]) + '</span></a></li>').join('') + '</ul>' : '<p class="muted">Ingen endnu.</p>') +
-      '<a class="btn big" href="#/mere/begivenheder/ny">Tilføj</a>';
+      '<a class="btn big" href="#/mere/begivenheder/ny">Tilføj</a><p class="small"><a href="#/moenstre/test">Test en ændring</a> ligger under Mønstre.</p>';
   }
   async function submitEvent(form) {
     const fd = new FormData(form);
@@ -1084,7 +1217,7 @@
     if (!title || !L.isValidKey(fd.get('date'))) { form.querySelector('#ev-err').textContent = 'Angiv dato og titel.'; return; }
     const id = form.dataset.id;
     const cur = id ? S.events.find((x) => x.id === id) : null;
-    const rec = Object.assign({}, cur || { id: uid() }, { date: fd.get('date'), kind: EVENT_KIND[fd.get('kind')] ? fd.get('kind') : 'other', title, note: String(fd.get('note') || '').trim() });
+    const rec = Object.assign({}, cur || { id: uid() }, { date: fd.get('date'), kind: EVENT_FORM_KINDS.includes(fd.get('kind')) ? fd.get('kind') : 'other', title, note: String(fd.get('note') || '').trim() });
     await save('events', stamp(rec));
     toast('Gemt.'); location.hash = '#/mere/begivenheder';
   }
@@ -1268,7 +1401,7 @@
     pendingImport = null;
     await load(); applyLook();
     toast(mode === 'replace' ? 'Data er erstattet med backupfilen.' : 'Backupfilen er flettet ind.');
-    location.hash = '#/overblik';
+    location.hash = '#/moenstre/tal';
   }
   async function undoImport() {
     const snap = await store.get('snapshots', 'last');
@@ -1298,7 +1431,7 @@
   }
   function viewDemo() {
     if (demo) return back('#/mere', 'Mere') + '<h1>Eksempeldata</h1><p>Du ser opdigtede eksempeldata. Dine egne data er ikke berørt.</p><button class="btn big primary" data-act="demo-off">Tilbage til mine data</button><button class="btn" data-act="demo-reset">Nulstil eksempeldata</button>';
-    return back('#/mere', 'Mere') + '<h1>Prøv med eksempeldata</h1><p>Se, hvordan kalender og overblik ser ud med seks ugers opdigtede registreringer. Eksempeldata ligger i et helt separat lager og blandes aldrig med dine egne. Et banner viser hele tiden, at det er eksempeldata.</p><button class="btn big primary" data-act="demo-on">Vis eksempeldata</button>';
+    return back('#/mere', 'Mere') + '<h1>Prøv med eksempeldata</h1><p>Se, hvordan kalender og mønstre ser ud med fire måneders opdigtede registreringer. I eksemplet er der bevidst lagt en sammenhæng ind, så man kan se, hvordan den vises. Eksempeldata ligger i et helt separat lager og blandes aldrig med dine egne. Et banner viser hele tiden, at det er eksempeldata.</p><button class="btn big primary" data-act="demo-on">Vis eksempeldata</button>';
   }
   function viewDeleteAll() {
     return back('#/mere', 'Mere') + '<h1>Slet alle data</h1><p>Alle registreringer, din medicinliste og dine indstillinger på denne telefon slettes. Det kan ikke fortrydes. Gem en backup først, hvis du vil kunne få dem tilbage.</p>' +
@@ -1330,7 +1463,8 @@
   function viewGuide() {
     const phone = setting('phone', null);
     return back('#/mere', 'Mere') + '<h1>Sådan bruger du appen</h1>' +
-      '<section class="card"><h2>Hver dag</h2><p>Tryk "Registrér dagen", svar på to spørgsmål, og tryk Gem. En dag uden hovedpine tager få sekunder. Har du haft hovedpine, kommer der tre korte spørgsmål mere. Detaljer er altid frivillige.</p></section>' +
+      '<section class="card"><h2>Hver aften</h2><p>Tryk "Registrér dagen". Svar på hovedpine og medicin, og tryk dig gennem dagens faktorer: lidt, normalt eller meget i forhold til en almindelig dag. "Resten var som normalt" klarer resten med ét tryk. Registrér også de gode dage – det er sammenligningen mellem gode og dårlige dage, der kan vise noget.</p></section>' +
+      '<section class="card"><h2>Mønstre</h2><p>Efter nogle måneder viser Mønstre, hvilke faktorer der følges med flere eller færre nye hovedpiner. Det er kandidater, ikke beviser. Under "Test en ændring" skruer du op eller ned for én ting i 3–4 uger og ser, hvad der sker.</p></section>' +
       '<section class="card"><h2>Når hovedpinen starter</h2><p>Tryk "Hovedpine startet nu". Det gemmes straks med tidspunktet. Resten kan vente. Når den er slut, så tryk "Hovedpinen er slut" – eller "Usikker", hvis du ikke ved hvornår.</p></section>' +
       '<section class="card"><h2>Medicin</h2><p>Læg den medicin, du plejer at tage mod hovedpine, på din liste under Mere. Så kræver det ét tryk at registrere den.</p></section>' +
       '<section class="card"><h2>Glemt en dag?</h2><p>Det gør ikke noget. Gå til Kalender, tryk på dagen, og registrér den, hvis du kan huske det. Ellers står den bare som ikke registreret – det er helt i orden.</p></section>' +
@@ -1347,7 +1481,7 @@
       '<section class="card"><h2>Det gør appen ikke</h2><ul><li>Den stiller ingen diagnose og forudsiger ikke anfald.</li><li>Den anbefaler ikke ændringer i medicin.</li><li>Den påstår ikke, at en observeret sammenhæng er en årsag.</li><li>Den er ikke en akut vurdering.</li></ul></section>' +
       '<section class="card"><h2>Dine data</h2><p>Alt gemmes kun på denne telefon i browserens lager (IndexedDB). Der er ingen konto, ingen server, ingen reklamer og ingen måling af brug. Data er ikke krypteret af appen; de er beskyttet af telefonens egen skærmlås. Backupfiler er heller ikke krypterede.</p></section>' +
       '<section class="card"><h2>Mine produktvalg</h2><p class="small">Valg, der er truffet for denne app, og som ikke kommer fra kilderne:</p><ul class="small">' + C.PRODUCT_CHOICES.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>' +
-      '<details><summary>Regneeksempel for sammenligningen</summary><p class="small">Du følger søvn i 20 dage. 12 dage er sammenlignelige: dagen før var hovedpinefri, og du har svaret om både søvn og hovedpine. 5 af dem havde under 6 timers søvn natten før, og ny hovedpine kom på 3 af de 5. 7 havde 6 timer eller mere, og ny hovedpine kom på 2 af de 7. Appen viser "3 af 5" og "2 af 7" – og ingen konklusion. De sidste 8 dage er ikke med: 6 fordi dagen før havde hovedpine eller manglede svar, og 2 fordi søvn var "ved ikke".</p></details></section>' +
+      '<details><summary>Regneeksempel for sammenligningen</summary><p class="small">Du følger søvn i 20 dage. 12 dage er sammenlignelige: dagen før var hovedpinefri, og du har svaret om både søvn og hovedpine. 5 af dem havde under 6 timers søvn natten før, og ny hovedpine kom på 3 af de 5. 7 havde 6–8 timers søvn, og ny hovedpine kom på 2 af de 7. Appen viser "3 af 5" og "2 af 7" – og ingen konklusion. De sidste 8 dage er ikke med: 6 fordi dagen før havde hovedpine eller manglede svar, og 2 fordi søvn var "ved ikke".</p></details></section>' +
       '<section class="card"><h2>Kilder</h2><p class="small">Kontrolleret ' + esc(C.CHECKED) + '. Kliniske anbefalinger, klassifikation og usikker forskning er mærket for sig.</p><ul class="sources">' +
       C.SOURCES.map((s) => '<li><span class="muted small">' + esc(s.kind) + '</span><br><a href="' + esc(s.url) + '" target="_blank" rel="noopener">' + esc(s.title) + '</a><br><span class="small">' + esc(s.use) + '</span></li>').join('') + '</ul></section>' +
       '<p class="muted small">Version ' + APP_VERSION + '.</p>';
@@ -1356,52 +1490,69 @@
 
   /* ================= EKSEMPELDATA ================= */
   function seedDemo() {
-    let s = 7;
+    let s = 11;
     const rnd = () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
+    const pick = (arr, w) => { const r = rnd(); let acc = 0; for (let i = 0; i < arr.length; i++) { acc += w[i]; if (r < acc) return arr[i]; } return arr[arr.length - 1]; };
     const t = today();
+    const N = 180;
+    const first = L.addDays(t, -N);
     const meds = [
       { id: 'demo-med-1', name: 'Panodil (eksempel)', strength: '500 mg', cls: 'paracetamol', archived: false, order: 0 },
       { id: 'demo-med-2', name: 'Sumatriptan (eksempel)', strength: '50 mg', cls: 'triptan', archived: false, order: 1 },
       { id: 'demo-med-3', name: 'Ipren (eksempel)', strength: '200 mg', cls: 'nsaid', archived: false, order: 2 },
     ].map(stamp);
-    const actOn = L.addDays(t, -35);
-    const factors = [stamp({ id: 'demo-fac-1', type: 'sleep_hours', name: 'Søvn (timer)', question: 'Hvor mange timer sov du i nat, omtrent?', definition: C.FACTOR_TEMPLATES[0].definition, activatedOn: actOn, deactivatedOn: null, suspicion: 'Måske dårlig søvn (eksempel)' })];
-    const days = [], episodes = [], intakes = [];
-    L.rangeKeys(L.addDays(t, -42), L.addDays(t, -1)).forEach((k, i) => {
-      if (rnd() < 0.1) return; // manglende dag
-      const sleep = rnd() < 0.3 ? 'lt6' : rnd() < 0.85 ? '6to8' : 'gt8';
-      const p = sleep === 'lt6' ? 0.45 : 0.22;
-      const yes = rnd() < p;
-      const day = { date: k, headache: yes ? 'yes' : (rnd() < 0.05 ? 'unknown' : 'no'), headacheAt: localIso(k, '20:30'), meds: null, medsAt: localIso(k, '20:30'), factors: {}, details: {} };
-      if (L.compareKeys(k, actOn) >= 0) day.factors['demo-fac-1'] = rnd() < 0.07 ? 'unknown' : sleep;
-      if (yes) {
+    const factors = C.FACTOR_CATALOG.filter((x) => x.defaultOn).map((x, i) => stamp({ id: 'demo-f-' + x.type, type: x.type, name: x.name, periods: [{ from: first, to: null }], order: i }));
+    const fid = (type) => 'demo-f-' + type;
+    const expStart = L.addDays(t, -50);
+    const expEnd = L.addDays(expStart, 27);
+    const days = [], intakes = [], episodes = [];
+    let prevHead = false;
+    let prevVals = null;
+    L.rangeKeys(first, L.addDays(t, -1)).forEach((k, i) => {
+      const inExp = k >= expStart && k <= expEnd;
+      const v = {
+        sleep_hours: pick(['lt6', '6to8', 'gt8'], [0.25, 0.65, 0.10]),
+        fluid: pick(['low', 'usual', 'high'], [0.25, 0.6, 0.15]),
+        sugar: pick(['low', 'usual', 'high'], [0.2, 0.6, 0.2]),
+        alcohol: pick(['none', '1to2', '3plus'], [0.7, 0.25, 0.05]),
+        tv: pick(['low', 'usual', 'high'], [0.2, 0.55, 0.25]),
+        phone: inExp ? pick(['low', 'usual', 'high'], [0.7, 0.25, 0.05]) : pick(['low', 'usual', 'high'], [0.15, 0.5, 0.35]),
+        knitting: pick(['low', 'usual', 'high'], [0.3, 0.5, 0.2]),
+        exercise: pick(['no', 'yes'], [0.65, 0.35]),
+        walk: pick(['no', 'yes'], [0.45, 0.55]),
+        stress: pick(['low', 'usual', 'high'], [0.25, 0.55, 0.2]),
+      };
+      // Opdigtet sammenhæng til eksemplet: meget mobilskærm og kort søvn øger risikoen, gåtur sænker den.
+      let risk = 0.15;
+      if (prevVals && prevVals.phone === 'high') risk += 0.45;
+      if (v.sleep_hours === 'lt6') risk += 0.2;
+      if (prevVals && prevVals.walk === 'yes') risk -= 0.1;
+      let head = prevHead ? rnd() < 0.3 : rnd() < risk;
+      const missing = rnd() < 0.07;
+      prevVals = v;
+      prevHead = missing ? false : head;
+      if (missing) { prevHead = head; return; }
+      const facVals = {};
+      Object.keys(v).forEach((type) => { facVals[fid(type)] = rnd() < 0.04 ? 'unknown' : v[type]; });
+      const day = { date: k, headache: rnd() < 0.03 ? 'unknown' : head ? 'yes' : 'no', headacheAt: localIso(k, '20:30'), meds: null, medsAt: localIso(k, '20:30'), factors: facVals, details: {} };
+      if (day.headache === 'yes') {
         day.peakPain = 3 + Math.floor(rnd() * 6);
         day.impact = day.peakPain >= 7 ? 'stopped' : day.peakPain >= 5 ? 'limited' : 'normal';
-        day.duration = rnd() < 0.5 ? '4-24h' : '<4h';
         if (day.peakPain >= 6) day.details.likeKnownMigraine = true;
-        const m = day.peakPain >= 6 ? 'demo-med-2' : 'demo-med-1';
-        intakes.push({ id: 'demo-it-' + i, medId: m, name: null, time: localIso(k, '15:10'), timeApprox: false, amount: '' });
-        if (rnd() < 0.2) intakes.push({ id: 'demo-it-b' + i, medId: 'demo-med-3', name: null, time: localIso(k, '19:00'), timeApprox: true, amount: '' });
-      } else day.meds = rnd() < 0.95 ? 'none' : 'unknown';
+        if (rnd() < 0.75) intakes.push({ id: 'demo-it-' + i, medId: day.peakPain >= 6 ? 'demo-med-2' : 'demo-med-1', name: null, time: localIso(k, '15:10'), timeApprox: false, amount: '' });
+        else day.meds = 'none';
+      } else day.meds = rnd() < 0.96 ? 'none' : 'unknown';
       days.push(stamp(day));
     });
-    // Forløb hen over midnat
     const k1 = L.addDays(t, -9);
     episodes.push(stamp({ id: 'demo-ep-1', start: localIso(k1, '22:15'), startApprox: false, status: 'ended', end: localIso(L.addDays(k1, 1), '06:40'), endApprox: true, confirmedUntil: localIso(k1, '22:15'), note: 'Eksempel: hen over midnat' }));
-    // Modstridende dag: "nej" efter registreret medicin
-    const k2 = L.addDays(t, -4);
-    const dIdx = days.findIndex((d) => d.date === k2);
-    const cd = stamp({ date: k2, headache: 'no', headacheAt: localIso(k2, '21:00'), meds: 'none', medsAt: localIso(k2, '21:00'), factors: { 'demo-fac-1': '6to8' }, details: {} });
-    if (dIdx >= 0) days[dIdx] = cd; else days.push(cd);
-    intakes.push({ id: 'demo-it-conf', medId: 'demo-med-1', name: null, time: localIso(k2, '09:00'), timeApprox: false, amount: '' });
     const events = [
       stamp({ id: 'demo-ev-1', date: L.addDays(t, -20), kind: 'treatment', title: 'Fysioterapeut (eksempel)', note: 'Nakkeøvelser' }),
-      stamp({ id: 'demo-ev-2', date: L.addDays(t, -14), kind: 'change', title: 'Mindre skærm om aftenen (eksempel)', note: '' }),
+      stamp({ id: 'demo-exp-1', date: expStart, kind: 'experiment', length: 28, factorId: fid('phone'), direction: 'down', title: 'Mindre mobilskærm (eksempel)', note: '' }),
     ];
-    const profile = [stamp({ key: 'p-demo-1', cat: 'supplement', text: 'D-vitamin (eksempel)', start: L.addDays(t, -60), end: '' })];
-    return { days, episodes, intakes: intakes.map(stamp), meds, factors, events, profile, settings: [{ key: 'theme', value: settings.theme || 'soft' }, { key: 'textSize', value: settings.textSize || 'normal' }, { key: 'phone', value: settings.phone || null }, { key: 'region', value: settings.region || null }] };
+    const profile = [stamp({ key: 'p-demo-1', cat: 'supplement', text: 'D-vitamin (eksempel)', start: L.addDays(t, -200), end: '' })];
+    return { days, episodes, intakes: intakes.map(stamp), meds, factors, events, profile, settings: [{ key: 'theme', value: settings.theme || 'soft' }, { key: 'textSize', value: settings.textSize || 'normal' }, { key: 'phone', value: settings.phone || null }, { key: 'region', value: settings.region || null }, { key: 'factorsInit', value: true }] };
   }
-
   /* ================= HÆNDELSER ================= */
   document.addEventListener('click', async (ev) => {
     const el = ev.target.closest('[data-act]');
@@ -1514,10 +1665,24 @@
         const r = $('#report'); if (r) r.innerHTML = reportHtml(periodKeys(reportPeriod));
         window.print(); break;
       }
-      case 'factor-stop': {
-        if (!confirm('Stop med at følge? Dine tidligere svar bevares.')) break;
-        const f = S.factors.find((x) => x.id === id);
-        await save('factors', stamp(Object.assign({}, f, { deactivatedOn: today() }))); render(); break;
+      case 'factor-toggle': await toggleFactor(el.dataset.type); break;
+      case 'factors-rest': {
+        if (!F) break;
+        activeFactorsOn(F.key).forEach((f) => { const tpl = factorTpl(f); if (!F.factors[f.id] && tpl.normal) F.factors[f.id] = tpl.normal; });
+        render(); break;
+      }
+      case 'exp-prefill': expPrefill = { factorId: id, dir: el.dataset.dir }; location.hash = '#/moenstre/test'; render(); break;
+      case 'exp-end': {
+        if (!confirm('Afslut testen nu? Resultatet beregnes ud fra dagene indtil nu.')) break;
+        const e = S.events.find((x) => x.id === id);
+        const a = L.experimentAnalysis(e, today(), idx, null);
+        await save('events', stamp(Object.assign({}, e, { length: Math.max(1, a.daysDone), endedEarly: true }))); render(); break;
+      }
+      case 'exp-delete': { if (!confirm('Slet testen? Dine daglige registreringer bevares.')) break; await remove('events', id); render(); break; }
+      case 'exp-reverse': {
+        const e = S.events.find((x) => x.id === id);
+        if (await startExperiment(e.factorId, e.direction === 'up' ? 'down' : 'up', 'Tilbage: ' + e.title.charAt(0).toLowerCase() + e.title.slice(1), e.length > 21 ? 28 : 21)) render();
+        break;
       }
       case 'med-archive': {
         const m = S.meds.find((x) => x.id === id);
@@ -1552,6 +1717,7 @@
     } else {
       sessionStorage.removeItem('demo');
       await openStore(false);
+      await ensureDefaultFactors();
     }
     void keep;
     applyLook(); F = null; location.hash = '#/idag'; render();
@@ -1564,7 +1730,8 @@
       if (form.id === 'ep-form') await submitEpisode(form);
       else if (form.id === 'intake-form') await submitIntake(form);
       else if (form.id === 'med-form') await submitMed(form);
-      else if (form.id === 'factor-form') await submitFactor(form);
+      else if (form.id === 'custom-factor-form') await submitCustomFactor(form);
+      else if (form.id === 'exp-form') await submitExperiment(form);
       else if (form.id === 'event-form') await submitEvent(form);
       else if (form.id === 'profile-form') await submitProfile(form);
       else if (form.id === 'rem-form') await submitReminder(form, ev.submitter ? ev.submitter.value : 'ics');
@@ -1615,8 +1782,10 @@
         w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) showUpdate(w); });
       });
     }).catch(() => {});
+    // Genindlæs kun, når en ny version overtager en tidligere – ikke ved allerførste besøg.
+    const hadController = !!navigator.serviceWorker.controller;
     let reloaded = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloaded) { reloaded = true; location.reload(); } });
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
   }
 
   /* ---------- Start ---------- */
@@ -1628,6 +1797,7 @@
       return;
     }
     applyLook();
+    try { await ensureDefaultFactors(); } catch (e) { console.error(e); }
     if (!location.hash) history.replaceState(null, '', '#/idag');
     render();
     registerSW();

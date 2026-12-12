@@ -8,58 +8,62 @@
 
   const CHECKED = '12. december 2026';
 
-  /* Observationsfaktorer. Hver har ét neutralt spørgsmål, en fast definition,
-     "ved ikke", og en på forhånd valgt tidsrelation (lag) til sammenligningen:
-     lag 0 = værdien på samme dato (bruges kun for natten op til dagen),
-     lag 1 = værdien fra dagen før, så faktoren ligger før en eventuel ny hovedpine. */
-  const FACTOR_TEMPLATES = [
-    { type: 'sleep_hours', name: 'Søvn (timer)', question: 'Hvor mange timer sov du i nat, omtrent?',
-      definition: 'Natten op til denne dag. Tid i søvn, ikke tid i sengen. Et skøn er fint.',
-      options: [['lt6', 'Under 6 timer'], ['6to8', '6–8 timer'], ['gt8', 'Over 8 timer']],
-      lag: 0, groupA: ['lt6'], groupALabel: 'Under 6 timers søvn natten før', groupB: ['6to8', 'gt8'], groupBLabel: '6 timer eller mere' },
-    { type: 'sleep_quality', name: 'Søvnkvalitet', question: 'Hvordan sov du i nat?',
-      definition: 'Din egen oplevelse af natten op til denne dag.',
-      options: [['good', 'Godt'], ['mid', 'Middel'], ['poor', 'Dårligt']],
-      lag: 0, groupA: ['poor'], groupALabel: 'Dårlig nat', groupB: ['good', 'mid'], groupBLabel: 'God eller middel nat' },
-    { type: 'skipped_meal', name: 'Oversprunget måltid', question: 'Sprang du et hovedmåltid over i dag?',
-      definition: 'Morgenmad, frokost eller aftensmad, som du normalt spiser, men ikke fik.',
-      options: [['no', 'Nej'], ['yes', 'Ja']],
-      lag: 1, groupA: ['yes'], groupALabel: 'Dagen efter et oversprunget måltid', groupB: ['no'], groupBLabel: 'Dagen efter ingen oversprungne måltider' },
-    { type: 'fluid', name: 'Væske', question: 'Hvor meget drak du i dag i forhold til normalt?',
-      definition: 'Vand, te, kaffe og anden drikke samlet, sammenlignet med en almindelig dag for dig.',
-      options: [['less', 'Mindre end normalt'], ['usual', 'Som normalt'], ['more', 'Mere end normalt']],
-      lag: 1, groupA: ['less'], groupALabel: 'Dagen efter mindre væske', groupB: ['usual', 'more'], groupBLabel: 'Dagen efter normal eller mere væske' },
-    { type: 'caffeine', name: 'Koffein', question: 'Hvor meget koffein fik du i dag i forhold til normalt?',
-      definition: 'Kaffe, te, cola og energidrik, sammenlignet med en almindelig dag for dig.',
-      options: [['less', 'Mindre end normalt'], ['usual', 'Som normalt'], ['more', 'Mere end normalt']],
-      lag: 1, groupA: ['less', 'more'], groupALabel: 'Dagen efter mere eller mindre end normalt', groupB: ['usual'], groupBLabel: 'Dagen efter normal mængde' },
-    { type: 'alcohol', name: 'Alkohol', question: 'Drak du alkohol i dag?',
-      definition: 'En genstand er fx et glas vin, en almindelig øl eller 4 cl spiritus.',
-      options: [['none', 'Nej'], ['1to2', '1–2 genstande'], ['3plus', '3 eller flere']],
-      lag: 1, groupA: ['1to2', '3plus'], groupALabel: 'Dagen efter alkohol', groupB: ['none'], groupBLabel: 'Dagen efter ingen alkohol' },
-    { type: 'stress', name: 'Stress', question: 'Hvor stresset følte du dig i dag?',
-      definition: 'Din egen vurdering af dagen som helhed.',
-      options: [['low', 'Lidt eller slet ikke'], ['some', 'Noget'], ['high', 'Meget']],
-      lag: 1, groupA: ['high'], groupALabel: 'Dagen efter en meget stresset dag', groupB: ['low', 'some'], groupBLabel: 'Dagen efter mindre stress' },
-    { type: 'exercise', name: 'Motion', question: 'Motionerede du i dag?',
-      definition: 'Mindst 20 minutter samlet, hvor pulsen kom op (fx rask gang, cykling, svømning).',
-      options: [['no', 'Nej'], ['yes', 'Ja']],
-      lag: 1, groupA: ['yes'], groupALabel: 'Dagen efter motion', groupB: ['no'], groupBLabel: 'Dagen efter ingen motion' },
-    { type: 'screen', name: 'Skærmbrug', question: 'Hvor meget skærmtid havde du i dag i forhold til normalt?',
-      definition: 'Telefon, tablet, computer og tv samlet, sammenlignet med en almindelig dag for dig.',
-      options: [['less', 'Mindre end normalt'], ['usual', 'Som normalt'], ['more', 'Mere end normalt']],
-      lag: 1, groupA: ['more'], groupALabel: 'Dagen efter mere skærmtid', groupB: ['less', 'usual'], groupBLabel: 'Dagen efter normal eller mindre' },
-    { type: 'hotflash', name: 'Nattesved eller hedeture', question: 'Har du haft nattesved eller hedeture det seneste døgn?',
-      definition: 'Det seneste døgn op til registreringen.',
-      options: [['no', 'Nej'], ['some', 'Lidt'], ['much', 'Meget']],
-      lag: 0, groupA: ['some', 'much'], groupALabel: 'Døgn med nattesved eller hedeture', groupB: ['no'], groupBLabel: 'Døgn uden' },
-    { type: 'activity', name: 'Selvvalgt aktivitet', custom: true,
-      question: 'Har du {X} i over 1 time i dag?',
-      definition: 'Samlet over 1 time i løbet af dagen.',
-      suggestions: ['strikket', 'siddet i sofaen', 'lavet husarbejde', 'arbejdet ved computer'],
-      options: [['no', 'Nej'], ['yes', 'Ja']],
-      lag: 1, groupA: ['yes'], groupALabel: 'Dagen efter', groupB: ['no'], groupBLabel: 'Dagen efter ikke' },
+  /* Faktorer. Alle er valgmuligheder, ikke dokumenterede årsager.
+     Hver faktor har ét kort spørgsmål, en fast definition, "ved ikke", og en på forhånd valgt tidsrelation:
+     lag 0 = natten/døgnet op til dagen (søvn, hedeture) sammenlignes med ny hovedpine samme dag.
+     lag 1 = dagens værdi sammenlignes med ny hovedpine DAGEN EFTER. Det sikrer, at faktoren kommer før
+             hovedpinen, og at fx mere tv, fordi man allerede har ondt, ikke ligner en årsag. */
+  const KINDS = {
+    level: { options: [['low', 'Lidt'], ['usual', 'Normalt'], ['high', 'Meget']], normal: 'usual',
+      short: { low: 'L', usual: 'N', high: 'M' },
+      contrasts: (n) => [
+        { key: 'high', a: ['high'], b: ['usual'], aLabel: 'Efter dage med meget ' + n, bLabel: 'Efter almindelige dage' },
+        { key: 'low', a: ['low'], b: ['usual'], aLabel: 'Efter dage med lidt ' + n, bLabel: 'Efter almindelige dage' },
+      ] },
+    yesno: { options: [['no', 'Nej'], ['yes', 'Ja']], normal: 'no', short: { no: 'N', yes: 'J' },
+      contrasts: (n, t) => [{ key: 'yes', a: ['yes'], b: ['no'], aLabel: 'Efter dage med ' + (t.yesPhrase || n), bLabel: 'Efter dage uden ' + (t.noPhrase || t.yesPhrase || n) }] },
+    sleep: { options: [['lt6', 'Under 6 t'], ['6to8', '6–8 t'], ['gt8', 'Over 8 t']], normal: null, short: { lt6: '<6', '6to8': '6–8', gt8: '>8' },
+      contrasts: () => [
+        { key: 'lt6', a: ['lt6'], b: ['6to8'], aLabel: 'Efter under 6 timers søvn', bLabel: 'Efter 6–8 timers søvn' },
+        { key: 'gt8', a: ['gt8'], b: ['6to8'], aLabel: 'Efter over 8 timers søvn', bLabel: 'Efter 6–8 timers søvn' },
+      ] },
+    quality: { options: [['good', 'God'], ['mid', 'Middel'], ['poor', 'Dårlig']], normal: null, short: { good: 'G', mid: 'M', poor: 'D' },
+      contrasts: () => [{ key: 'poor', a: ['poor'], b: ['good', 'mid'], aLabel: 'Efter en dårlig nat', bLabel: 'Efter en god eller middel nat' }] },
+    alcohol: { options: [['none', 'Ingen'], ['1to2', '1–2'], ['3plus', '3+']], normal: 'none', short: { none: '0', '1to2': '1–2', '3plus': '3+' },
+      contrasts: () => [{ key: 'any', a: ['1to2', '3plus'], b: ['none'], aLabel: 'Efter dage med alkohol', bLabel: 'Efter dage uden alkohol' }] },
+    hotflash: { options: [['no', 'Nej'], ['some', 'Lidt'], ['much', 'Meget']], normal: 'no', short: { no: 'N', some: 'L', much: 'M' },
+      contrasts: () => [{ key: 'any', a: ['some', 'much'], b: ['no'], aLabel: 'Døgn med hedeture eller nattesved', bLabel: 'Døgn uden' }] },
+  };
+  const CATEGORIES = ['Søvn og krop', 'Mad og drikke', 'Skærm og stillesiddende', 'Bevægelse', 'Stress og andet'];
+  const FACTOR_CATALOG = [
+    { type: 'sleep_hours', name: 'Søvn i nat', cat: 'Søvn og krop', kind: 'sleep', lag: 0, defaultOn: true, hint: 'Omtrentlig søvn natten op til dagen, ikke tid i sengen.' },
+    { type: 'sleep_quality', name: 'Søvnkvalitet', cat: 'Søvn og krop', kind: 'quality', lag: 0, hint: 'Din oplevelse af natten op til dagen.' },
+    { type: 'hotflash', name: 'Hedeture eller nattesved', cat: 'Søvn og krop', kind: 'hotflash', lag: 0, hint: 'Det seneste døgn.' },
+    { type: 'fluid', name: 'Væske', noun: 'væske', cat: 'Mad og drikke', kind: 'level', lag: 1, defaultOn: true, hint: 'Alt du har drukket, i forhold til en almindelig dag for dig.' },
+    { type: 'sugar', name: 'Sukker og søde sager', noun: 'sukker', cat: 'Mad og drikke', kind: 'level', lag: 1, defaultOn: true, hint: 'Kage, slik, sodavand og lignende, i forhold til normalt.' },
+    { type: 'alcohol', name: 'Alkohol (genstande)', cat: 'Mad og drikke', kind: 'alcohol', lag: 1, defaultOn: true, hint: 'En genstand er fx et glas vin eller en almindelig øl.' },
+    { type: 'caffeine', name: 'Kaffe og te', noun: 'kaffe og te', cat: 'Mad og drikke', kind: 'level', lag: 1, hint: 'I forhold til en almindelig dag for dig.' },
+    { type: 'beef', name: 'Oksekød', cat: 'Mad og drikke', kind: 'yesno', yesPhrase: 'oksekød', lag: 1, hint: 'Spist oksekød i dag.' },
+    { type: 'vegetables', name: 'Grøntsager', noun: 'grøntsager', cat: 'Mad og drikke', kind: 'level', lag: 1, hint: 'I forhold til en almindelig dag for dig.' },
+    { type: 'skipped_meal', name: 'Sprunget måltid over', cat: 'Mad og drikke', kind: 'yesno', yesPhrase: 'et oversprunget måltid', noPhrase: 'oversprungne måltider', lag: 1, hint: 'Et hovedmåltid, du normalt spiser.' },
+    { type: 'tv', name: 'Tv', noun: 'tv', cat: 'Skærm og stillesiddende', kind: 'level', lag: 1, defaultOn: true, hint: 'Tid foran tv, i forhold til en almindelig dag.' },
+    { type: 'phone', name: 'Mobilskærm', noun: 'mobilskærm', cat: 'Skærm og stillesiddende', kind: 'level', lag: 1, defaultOn: true, hint: 'Tid på mobil eller tablet, i forhold til normalt.' },
+    { type: 'computer', name: 'Arbejdscomputer', noun: 'computerarbejde', cat: 'Skærm og stillesiddende', kind: 'level', lag: 1, hint: 'Tid foran computer, i forhold til normalt.' },
+    { type: 'knitting', name: 'Strikning', noun: 'strikning', cat: 'Skærm og stillesiddende', kind: 'level', lag: 1, defaultOn: true, hint: 'Tid med strikketøj, i forhold til normalt.' },
+    { type: 'car', name: 'Lang køretur', cat: 'Skærm og stillesiddende', kind: 'yesno', yesPhrase: 'over 1 times kørsel', noPhrase: 'lang køretur', lag: 1, hint: 'Over 1 time i bil i alt.' },
+    { type: 'exercise', name: 'Træning', cat: 'Bevægelse', kind: 'yesno', yesPhrase: 'træning', lag: 1, defaultOn: true, hint: 'Mindst 20 minutter, hvor pulsen kom op.' },
+    { type: 'walk', name: 'Gåtur', cat: 'Bevægelse', kind: 'yesno', yesPhrase: 'gåtur', lag: 1, defaultOn: true, hint: 'Mindst 20 minutters gang i alt.' },
+    { type: 'stretching', name: 'Udstrækning', cat: 'Bevægelse', kind: 'yesno', yesPhrase: 'udstrækning', lag: 1, hint: 'Udstræknings- eller nakkeøvelser.' },
+    { type: 'stress', name: 'Stress', noun: 'stress', cat: 'Stress og andet', kind: 'level', lag: 1, defaultOn: true, hint: 'Din egen vurdering af dagen, i forhold til normalt.' },
   ];
+  function templateFor(f) {
+    if (!f) return null;
+    const base = f.custom ? { type: f.type, name: f.name, noun: (f.name || '').toLowerCase(), yesPhrase: (f.name || '').toLowerCase(), cat: 'Egne', kind: f.kind === 'yesno' ? 'yesno' : 'level', lag: 1, hint: f.hint || 'Din egen faktor.' }
+      : FACTOR_CATALOG.find((t) => t.type === f.type);
+    if (!base) return null;
+    const k = KINDS[base.kind];
+    return Object.assign({}, base, { options: k.options, normal: k.normal, short: k.short, contrasts: k.contrasts(base.noun || base.name.toLowerCase(), base) });
+  }
 
   /* Lægevagt og akuttelefon. Regionerne Hovedstaden og Sjælland lægges sammen i Region
      Østdanmark 1. januar 2027; regionen har oplyst, at 1813 og 1818 fortsætter. */
@@ -84,6 +88,8 @@
     { kind: 'Forskning (usikker)', title: 'Schulte m.fl. 2015: Triggers og tidlige symptomer hos 1010 patienter', url: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC4385011', use: 'Mange oplevede "triggere" kan være tidlige symptomer.' },
     { kind: 'Forskning (usikker)', title: 'Turner m.fl. 2014: Nighttime snacking, stress, and migraine activity', url: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC3959563', use: 'Metodevalg: kun dage efter en hovedpinefri dag bruges i sammenligningen.' },
     { kind: 'Forskning (usikker)', title: 'Holsteen m.fl. 2020: Migræneanfald kunne ikke forudsiges ud fra selvrapporterede triggere', url: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC9645460', use: 'Derfor forudsiger appen ikke anfald.' },
+    { kind: 'Forskning (usikker)', title: 'Peris m.fl. 2017: Personlige triggere hos den enkelte (N=1)', url: 'https://pubmed.ncbi.nlm.nih.gov/27179352/', use: 'Personlige mønstre fra dagbog bør efterprøves ved at ændre én faktor ad gangen.' },
+    { kind: 'Forskning (usikker)', title: 'Houle m.fl.: Antagelser bag at tildele triggere en årsagsrolle', url: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC5421357', use: 'Hvorfor sammenlignelige dage er svære at finde i hverdagen.' },
     { kind: 'Praktisk oplysning', title: 'Region Nordjylland: Akut hjælp', url: 'https://rn.dk/akut', use: 'Lægevagtens nummer.' },
     { kind: 'Praktisk oplysning', title: 'Region Syddanmark: Lægevagten', url: 'https://en.regionsyddanmark.dk/healthcare/emergency-medical-services/medical-helpline', use: 'Lægevagtens nummer.' },
     { kind: 'Praktisk oplysning', title: 'Aarhus Kommune: Lægevagten i Region Midtjylland', url: 'https://international.aarhus.dk/live/health/acute-illness-injuries-and-emergencies', use: 'Lægevagtens nummer.' },
@@ -93,13 +99,16 @@
 
   const PRODUCT_CHOICES = [
     'En dag tæller som hovedpinedag, hvis du har svaret ja, eller et registreret forløb dækker dagen.',
-    'Et forløb uden sluttid tæller kun som sikker hovedpine til det tidspunkt, du sidst har bekræftet det. Dagene derefter står som "uafklaret" og tæller ikke med.',
-    'Ved modstridende oplysninger tæller dagen som hovedpinedag (eller medicindag), indtil du selv har afklaret det. Intet slettes uden dit valg.',
-    'Statistik bruger kun dage med svar. Manglende dage vises altid og regnes aldrig op til en hel måned.',
-    'Sammenligningen af en faktor bruger kun dage efter en bekræftet hovedpinefri dag og kræver mindst 5 dage i hver gruppe og mindst 3 nye hovedpiner i alt. Ellers vises kun tidslinjen.',
-    'Dagsfaktorer sammenlignes med hovedpine dagen efter, så faktoren ligger før hovedpinen i tid. Søvn og hedeture gælder natten eller døgnet op til dagen.',
+    'Et forløb uden sluttid tæller kun som sikker hovedpine til det tidspunkt, du sidst har bekræftet det.',
+    'Ved modstridende oplysninger tæller dagen som hovedpinedag (eller medicindag), indtil du selv har afklaret det.',
+    'Statistik bruger kun dage med svar. Manglende dage vises altid og regnes aldrig op.',
+    'Faktorer sammenlignes kun på dage efter en hovedpinefri dag, så en ny hovedpine kan skelnes fra en fortsættelse.',
+    'Dagens faktorer sammenlignes med ny hovedpine dagen efter. Søvn og hedeture gælder natten eller døgnet op til dagen.',
+    '"Lidt" og "meget" sammenlignes hver for sig med "normalt". "Ved ikke" og ubesvarede faktorer udelades.',
+    'En forskel kaldes kun "tydelig", hvis den holder efter korrektion for, at mange faktorer testes på én gang (Benjamini–Hochberg, q ≤ 0,10). "Mulig" betyder p < 0,20 uden korrektion. Der kræves mindst 8 sammenlignelige dage i hver gruppe og 5 nye hovedpiner.',
+    'Selv en tydelig forskel viser en sammenhæng i dine data, ikke en årsag. Den bedste prøve er at skrue på én ting ad gangen i 3–4 uger.',
     'Migrænedage er dine egne markeringer. Appen stiller ingen diagnose.',
   ];
 
-  return { CHECKED, FACTOR_TEMPLATES, REGIONS, SOURCES, PRODUCT_CHOICES };
+  return { CHECKED, FACTOR_CATALOG, KINDS, CATEGORIES, templateFor, REGIONS, SOURCES, PRODUCT_CHOICES };
 });

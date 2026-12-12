@@ -66,9 +66,16 @@ with sync_playwright() as p:
     page.click('text=Registrér dagen'); taps += 1
     page.click('button.choice:has-text("Nej")'); taps += 1
     page.click('button.choice:has-text("Ingen")'); taps += 1
-    page.click('button:has-text("Gem")'); taps += 1
+    n_fac = page.locator('.frow').count()
+    check('10 standardfaktorer vises i registreringen', n_fac == 10, n_fac)
+    page.click('button:has-text("Resten var som normalt")'); taps += 1
+    unanswered = page.evaluate("Array.from(document.querySelectorAll('.frow')).filter(r => !r.querySelector('.choice.on')).map(r => r.querySelector('.flabel').textContent)")
+    check('"Resten var som normalt" udfylder alt undtagen søvn (intet "normalt" for søvn)', len(unanswered) == 1 and 'Søvn' in unanswered[0], unanswered)
+    page.click('.save-bar button:has-text("Gem")'); taps += 1
     page.wait_for_selector('text=ingen hovedpine')
-    check('Hovedpinefri dag gemt med 4 tryk', taps == 4, taps)
+    check('Hovedpinefri dag med alle faktorer gemt med 5 tryk', taps == 5, taps)
+    saved = page.evaluate("window.__hovedpine.S.days[0].factors")
+    check('Faktorsvar er gemt for dagen', len(saved) == 9, saved)
     check('I dag viser registreringen', page.locator('.status:has-text("ingen hovedpine")').count() == 1)
 
     # --- Medicinliste: tilføj to præparater ---
@@ -101,7 +108,7 @@ with sync_playwright() as p:
     page.click('a.btn:has-text("Registrér dagen")')
     page.wait_for_selector('text="Ja" er valgt, fordi der er registreret hovedpine denne dag.')
     check('Formular forvælger "Ja" pga. registreret forløb', True)
-    page.click('button.choice:has-text("Nej")')
+    page.click('section.q button.choice:has-text("Nej")')
     page.click('.save-bar button:has-text("Gem")')
     page.wait_for_selector('#sheet h2:has-text("Der er registreret hovedpine denne dag")')
     check('Senere "Nej" udløser afklaring i stedet for lydløs sletning', True)
@@ -111,7 +118,6 @@ with sync_playwright() as p:
     taps = 0
     page.click('button.pain-btn[data-value="6"]'); taps += 1
     page.click('button.choice:has-text("Måtte begrænse aktiviteter")'); taps += 1
-    page.click('button.choice:has-text("Fortsætter")'); taps += 1
     page.click('.save-bar button:has-text("Gem")'); taps += 1
     page.wait_for_selector('.status')
     st = page.inner_text('.status')
@@ -177,8 +183,8 @@ with sync_playwright() as p:
 
     # --- Import af regneeksemplet (søvn) i en kopi og genimport uden dubletter ---
     EX = [('no', '6to8'), ('yes', 'lt6'), ('no', '6to8'), ('yes', 'lt6'), ('no', '6to8'), ('yes', 'lt6'), ('no', '6to8'),
-          ('no', 'lt6'), ('no', 'lt6'), ('yes', '6to8'), ('no', 'gt8'), ('yes', '6to8'), ('no', 'unknown'), ('no', '6to8'),
-          ('no', 'unknown'), ('no', '6to8'), ('no', 'unknown'), ('no', 'gt8'), ('no', '6to8'), ('no', '6to8')]
+          ('no', 'lt6'), ('no', 'lt6'), ('yes', '6to8'), ('no', '6to8'), ('yes', '6to8'), ('no', 'unknown'), ('no', '6to8'),
+          ('no', 'unknown'), ('no', '6to8'), ('no', 'unknown'), ('no', '6to8'), ('no', '6to8'), ('no', '6to8')]
     keys = page.evaluate('''(n) => { const L = window.HL; const t = L.dateKey(new Date()); return L.rangeKeys(L.addDays(t, -(n + 1)), L.addDays(t, -2)); }''', len(EX))
     days = [{'date': k, 'headache': h, 'headacheAt': k + 'T20:00:00.000Z', 'meds': 'none', 'medsAt': k + 'T20:00:00.000Z',
              'factors': {'fac-ex': s}, 'details': {}, 'updatedAt': '2026-01-01T00:00:00Z'} for k, (h, s) in zip(keys, EX)]
@@ -191,7 +197,7 @@ with sync_playwright() as p:
     page.wait_for_selector('text=Filen er gyldig')
     plan_txt = page.inner_text('#import-result')
     page.click('button:has-text("Flet med mine data")')
-    page.wait_for_selector('h1:has-text("Overblik")')
+    page.wait_for_selector('h1:has-text("Mønstre")')
     n_days_1 = db_count(page, 'hovedpinedagbog', 'days')
     page.goto(URL + '#/mere/backup'); page.wait_for_selector('h1')
     page.set_input_files('#import-file', exfile)
@@ -199,17 +205,20 @@ with sync_playwright() as p:
     m = re.search(r'tilføjer (\d+) nye poster og opdaterer (\d+)', page.inner_text('#import-result'))
     check('Genimport viser 0 nye og 0 opdaterede poster', m and m.group(1) == '0' and m.group(2) == '0', m.group(0) if m else plan_txt)
     page.click('button:has-text("Flet med mine data")')
-    page.wait_for_selector('h1:has-text("Overblik")')
+    page.wait_for_selector('h1:has-text("Mønstre")')
     check('Genimport giver ingen dubletter', db_count(page, 'hovedpinedagbog', 'days') == n_days_1, (n_days_1, db_count(page, 'hovedpinedagbog', 'days')))
     check('Kopi før gendannelse er gemt (fortryd mulig)', db_count(page, 'hovedpinedagbog', 'snapshots') == 1)
 
-    # --- Overblik: regneeksemplet mod appens tal ---
-    page.click('button.choice:has-text("4 uger")')
-    card = page.locator('section.card:has(h2:has-text("Søvn (timer)"))')
-    txt = card.inner_text()
-    check('Appens sammenligning: 3 af 5', 'Ny hovedpine på 3 af 5 sammenlignelige dage' in txt, txt[-400:])
-    check('Appens sammenligning: 2 af 7', 'Ny hovedpine på 2 af 7 sammenlignelige dage' in txt)
-    check('Ingen årsagspåstand; forbehold vises', 'ikke en årsag' in txt and 'legitimt resultat' in txt)
+    # --- Mønstre: regneeksemplet mod appens tal ---
+    page.goto(URL + '#/moenstre/faktor/fac-ex'); page.wait_for_selector('h1:has-text("Søvn (timer)")')
+    txt = page.inner_text('main')
+    check('Appens sammenligning: 3 af 5', 'Ny hovedpine på 3 af 5 dage' in txt, txt[-500:])
+    check('Appens sammenligning: 2 af 7', 'Efter 6–8 timers søvn: 2 af 7 dage' in txt)
+    check('Regneeksemplet markeres som "for få data" (under 8 dage pr. gruppe)', 'For få data endnu' in txt)
+    page.goto(URL + '#/moenstre'); page.wait_for_selector('h1:has-text("Mønstre")')
+    tri = page.inner_text('main')
+    check('Mønstre forklarer, at sammenhænge ikke er årsager', 'ikke beviser for årsager' in tri)
+    page.goto(URL + '#/moenstre/tal'); page.wait_for_selector('button.choice:has-text("4 uger")')
     ov = page.inner_text('main')
     m = re.search(r'(\d+) hovedpinedage blandt (\d+) registrerede dage\. (\d+) dage mangler', ov)
     check('Overblik viser tal med nævner og manglende dage', bool(m), ov[:300])
@@ -247,8 +256,16 @@ with sync_playwright() as p:
     check('Eksempeldata: tydeligt banner', 'Eksempeldata' in page.inner_text('.demo-banner'))
     page.goto(URL + '#/kalender'); page.wait_for_selector('.demo-banner')
     shot(page, '07-eksempel-kalender.png')
-    page.goto(URL + '#/overblik'); page.wait_for_selector('.demo-banner')
-    shot(page, '08-eksempel-overblik.png')
+    page.goto(URL + '#/moenstre'); page.wait_for_selector('.demo-banner'); page.wait_for_selector('h1:has-text("Mønstre")')
+    shot(page, '08-eksempel-moenstre.png')
+    worse = page.inner_text('section.card:has(h2:has-text("Mulige dårlige"))')
+    better = page.inner_text('section.card:has(h2:has-text("Mulige gode"))')
+    check('Eksempeldata: den indlagte sammenhæng (meget mobilskærm) findes som mulig dårlig', 'meget mobilskærm' in worse, worse[:300])
+    check('Eksempeldata: viser både dårlige og gode kandidater med rå tal', ' af ' in worse and ('Ingen endnu' in better or ' af ' in better))
+    page.goto(URL + '#/moenstre/test'); page.wait_for_selector('h1')
+    tt = page.inner_text('main')
+    check('Eksempeldata: afsluttet test viser før/under', 'Mindre mobilskærm (eksempel)' in tt and 'Før (28 d)' in tt, tt[:400])
+    shot(page, '08b-eksempel-test.png')
     check('Eksempeldata rører ikke dine data', db_count(page, 'hovedpinedagbog', 'days') == main_days and db_count(page, 'hovedpinedagbog-eksempeldata', 'days') > 20)
     page.goto(URL + '#/laege'); page.wait_for_selector('#report')
     check('Eksempeldata mærket i lægeoversigten', 'EKSEMPELDATA' in page.inner_text('#report'))
@@ -264,11 +281,42 @@ with sync_playwright() as p:
     page.wait_for_selector('.big-actions')
     check('Tilbage til egne data', page.locator('.demo-banner').count() == 0)
 
+    # --- Faktorer slås til og fra; test af en ændring startes og afsluttes ---
+    page.goto(URL + '#/mere/faktorer'); page.wait_for_selector('h1:has-text("Mine faktorer")')
+    page.click('button.tog:has-text("Lang køretur")')
+    page.wait_for_selector('button.tog.on:has-text("Lang køretur")')
+    page.click('button.tog:has-text("Strikning")')
+    page.wait_for_selector('button.tog:not(.on):has-text("Strikning")')
+    page.fill('#custom-factor-form input[name=name]', 'Havearbejde'); page.click('#custom-factor-form button[type=submit]')
+    try:
+        page.wait_for_selector('button.tog.on:has-text("Havearbejde")', timeout=8000)
+    except Exception:
+        print('DEBUG', page.url, page.inner_text('#cf-err'), page.inner_text('#toast'), page.evaluate("window.__hovedpine.S.factors.map(f=>f.name)"))
+        raise
+    page.goto(URL + '#/registrer/' + page.evaluate('window.HL.dateKey(new Date())')); page.wait_for_selector('h1')
+    labels = page.locator('.flabel').all_inner_texts()
+    check('Til/fra og egen faktor slår igennem i registreringen', any('Lang køretur' in l for l in labels) and any('Havearbejde' in l for l in labels), labels)
+    check('Slået fra: strikning spørges der ikke om længere', not any('Strikning' in l for l in labels), labels)
+    page.goto(URL + '#/mere/faktorer'); page.click('button.tog:has-text("Strikning")')
+    page.wait_for_selector('button.tog.on:has-text("Strikning")')
+    per = page.evaluate("window.__hovedpine.S.factors.find(f => f.type === 'knitting').periods")
+    check('Slået til igen samme dag: én sammenhængende periode', len(per) == 1 and per[0]['to'] is None, per)
+    page.goto(URL + '#/moenstre/test'); page.wait_for_selector('#exp-form')
+    page.select_option('#exp-form select[name=factorId]', label='Mobilskærm')
+    page.click('#exp-form button[type=submit]')
+    page.wait_for_selector('h2:has-text("I gang: Mindre mobilskærm")')
+    check('Test af ændring startet med automatisk titel', True)
+    page.goto(URL + '#/idag'); page.wait_for_selector('h1')
+    check('I dag viser den igangværende test', page.locator('text=Test i gang: Mindre mobilskærm').count() == 1)
+    page.goto(URL + '#/moenstre/test'); page.click('button:has-text("Afslut testen nu")')
+    page.wait_for_selector('h2:has-text("Afsluttede test")')
+    check('Test kan afsluttes før tid', True)
+
     # --- Større tekst og smal skærm: ingen vandret rulning ---
     page.set_viewport_size({'width': 320, 'height': 700})
     page.goto(URL + '#/mere/udseende'); page.click('button.choice:has-text("Størst")')
     bad_views = []
-    for v in ['#/idag', '#/registrer/' + keys[-1], '#/kalender', '#/overblik', '#/laege', '#/mere', '#/hjaelp', '#/mere/backup', '#/mere/faktorer', '#/om', '#/dag/' + keys[3]]:
+    for v in ['#/idag', '#/registrer/' + keys[-1], '#/kalender', '#/moenstre', '#/moenstre/test', '#/moenstre/tal', '#/moenstre/faktor/fac-ex', '#/laege', '#/mere', '#/hjaelp', '#/mere/backup', '#/mere/faktorer', '#/om', '#/dag/' + keys[3]]:
         page.goto(URL + v); page.wait_for_selector('h1')
         if v.startswith('#/registrer'):
             page.click('button.choice:has-text("Ja")')
@@ -302,7 +350,7 @@ with sync_playwright() as p:
 
     # --- Opdatering uden tab af data ---
     n_before = db_count(page, 'hovedpinedagbog', 'days') + db_count(page, 'hovedpinedagbog', 'episodes') + db_count(page, 'hovedpinedagbog', 'intakes')
-    sw = open(os.path.join(SITE, 'sw.js')).read().replace("hovedpinedagbog-v1.0.0", "hovedpinedagbog-v1.0.1-test")
+    sw = open(os.path.join(SITE, 'sw.js')).read().replace("hovedpinedagbog-v1.1.0", "hovedpinedagbog-v1.1.1-test")
     open(os.path.join(SITE, 'sw.js'), 'w').write(sw)
     page.reload(); page.wait_for_selector('h1')
     page.evaluate('navigator.serviceWorker.getRegistration().then(r => r.update())')
@@ -319,7 +367,7 @@ with sync_playwright() as p:
     caches = page.evaluate('caches.keys()')
     n_after = db_count(page, 'hovedpinedagbog', 'days') + db_count(page, 'hovedpinedagbog', 'episodes') + db_count(page, 'hovedpinedagbog', 'intakes')
     check('Opdatering: alle data bevaret', n_before == n_after and n_after > 0, (n_before, n_after))
-    check('Opdatering: gammel cache ryddet', caches == ['hovedpinedagbog-v1.0.1-test'], caches)
+    check('Opdatering: gammel cache ryddet', caches == ['hovedpinedagbog-v1.1.1-test'], caches)
 
     # --- Konsolfejl ---
     errs = [e for e in errors if 'favicon' not in e]

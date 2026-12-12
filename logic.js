@@ -320,11 +320,24 @@
        for dagsfaktorer værdien fra D-1, så faktoren ligger FØR udfaldet i tid.
      - Manglende eller "ved ikke" for faktoren: dagen udelades og tælles som manglende.
      - Kun dage efter faktorens aktiveringsdato bruges. */
+  /* En faktor kan slås til og fra flere gange. periods: [{from, to}] hvor 'to' er eksklusiv (null = aktiv).
+     Ældre poster med activatedOn/deactivatedOn omsættes automatisk. */
+  function factorPeriods(f) {
+    if (Array.isArray(f.periods) && f.periods.length) return f.periods;
+    if (f.activatedOn) return [{ from: f.activatedOn, to: f.deactivatedOn || null }];
+    return [];
+  }
+  function factorActiveOn(f, key) {
+    return factorPeriods(f).some((p) => compareKeys(p.from, key) <= 0 && (!p.to || compareKeys(key, p.to) < 0));
+  }
+  function factorFirstDay(f) {
+    const ps = factorPeriods(f);
+    return ps.length ? ps.map((p) => p.from).sort()[0] : null;
+  }
   function factorValueForOutcome(factor, outcomeKey, idx) {
     const lag = factor.lag || 0;
     const fk = addDays(outcomeKey, -lag);
-    if (compareKeys(fk, factor.activatedOn) < 0) return { status: 'notCollected', fk };
-    if (factor.deactivatedOn && compareKeys(fk, factor.deactivatedOn) >= 0) return { status: 'notCollected', fk };
+    if (!factorActiveOn(factor, fk)) return { status: 'notCollected', fk };
     const day = idx.days.get(fk);
     const v = day && day.factors ? day.factors[factor.id] : undefined;
     if (v === undefined || v === null || v === '') return { status: 'missing', fk };
@@ -365,6 +378,92 @@
   }
   const MIN_GROUP = 5;
   const MIN_EVENTS = 3;
+
+  /* ---------- Statistik til mønstre over lang tid ----------
+     Fishers eksakte test (tosidet) for to andele, og Benjamini–Hochberg-korrektion,
+     fordi mange faktorer testes på én gang (ellers dukker tilfældige "fund" op). */
+  const lfCache = [0];
+  function logFact(n) {
+    for (let i = lfCache.length; i <= n; i++) lfCache[i] = lfCache[i - 1] + Math.log(i);
+    return lfCache[n];
+  }
+  function fisherExact(kA, nA, kB, nB) {
+    const a = kA, b = nA - kA, c = kB, d = nB - kB;
+    const r1 = a + b, r2 = c + d, c1 = a + c, n = r1 + r2;
+    if (n === 0 || r1 === 0 || r2 === 0 || c1 === 0 || c1 === n) return 1;
+    const lp = (x) => logFact(r1) + logFact(r2) + logFact(c1) + logFact(n - c1) - logFact(n) - logFact(x) - logFact(r1 - x) - logFact(c1 - x) - logFact(r2 - c1 + x);
+    const pObs = lp(a);
+    let p = 0;
+    for (let x = Math.max(0, c1 - r2); x <= Math.min(r1, c1); x++) {
+      const v = lp(x);
+      if (v <= pObs + 1e-7) p += Math.exp(v);
+    }
+    return Math.min(1, p);
+  }
+  function bhAdjust(ps) {
+    const m = ps.length;
+    const order = ps.map((p, i) => [p, i]).sort((x, y) => x[0] - y[0]);
+    const q = new Array(m);
+    let min = 1;
+    for (let r = m - 1; r >= 0; r--) {
+      const [p, i] = order[r];
+      min = Math.min(min, (p * m) / (r + 1));
+      q[i] = min;
+    }
+    return q;
+  }
+  const PATTERN = { MIN_GROUP: 8, MIN_EVENTS: 5, Q_CLEAR: 0.1, P_POSSIBLE: 0.2 };
+
+  /* Alle faktorer og deres sammenligninger på én gang.
+     factorsWithTpl: [{ factor, tpl }] hvor tpl.contrasts = [{key, a:[..], b:[..], aLabel, bLabel}] og tpl.lag.
+     Klassifikation pr. sammenligning:
+       'few'      – for få sammenlignelige dage eller nye hovedpiner
+       'clear'    – forskel, der holder efter korrektion for mange test (q ≤ 0,10)
+       'possible' – mulig forskel (p < 0,20) – værd at teste
+       'none'     – ingen tydelig forskel
+     Retning: 'worse' = flere nye hovedpiner i gruppe A; 'better' = færre. */
+  function patternAnalysis(factorsWithTpl, keys, idx) {
+    const rows = [];
+    factorsWithTpl.forEach(({ factor, tpl }) => {
+      tpl.contrasts.forEach((ct) => {
+        const r = factorComparison(Object.assign({}, factor, { lag: tpl.lag, groupA: ct.a, groupB: ct.b, groupALabel: ct.aLabel, groupBLabel: ct.bLabel }), keys, idx);
+        const A = r.groupA, B = r.groupB;
+        const enough = A.n >= PATTERN.MIN_GROUP && B.n >= PATTERN.MIN_GROUP && A.newHeadache + B.newHeadache >= PATTERN.MIN_EVENTS;
+        const rateA = A.n ? A.newHeadache / A.n : null, rateB = B.n ? B.newHeadache / B.n : null;
+        rows.push({
+          factorId: factor.id, factorName: factor.name, contrast: ct.key, aLabel: ct.aLabel, bLabel: ct.bLabel,
+          nA: A.n, kA: A.newHeadache, nB: B.n, kB: B.newHeadache, rateA, rateB,
+          direction: rateA === null || rateB === null || rateA === rateB ? 'same' : rateA > rateB ? 'worse' : 'better',
+          enough, p: enough ? fisherExact(A.newHeadache, A.n, B.newHeadache, B.n) : null, q: null, cls: 'few', excluded: r.excluded,
+        });
+      });
+    });
+    const tested = rows.filter((r) => r.enough);
+    const qs = bhAdjust(tested.map((r) => r.p));
+    tested.forEach((r, i) => {
+      r.q = qs[i];
+      r.cls = r.direction === 'same' ? 'none' : r.q <= PATTERN.Q_CLEAR ? 'clear' : r.p < PATTERN.P_POSSIBLE ? 'possible' : 'none';
+    });
+    return { rows, tests: tested.length };
+  }
+
+  /* Test en ændring: samme antal dage før og under. Kun beskrivende, med dækning og fordeling af faktorens svar. */
+  function experimentAnalysis(exp, todayKey, idx, factor) {
+    const len = exp.length || 28;
+    const plannedEnd = addDays(exp.date, len - 1);
+    const end = compareKeys(plannedEnd, todayKey) > 0 ? todayKey : plannedEnd;
+    const during = compareKeys(end, exp.date) >= 0 ? rangeKeys(exp.date, end) : [];
+    const before = during.length ? rangeKeys(addDays(exp.date, -during.length), addDays(exp.date, -1)) : [];
+    const sum = (ks) => {
+      const st = periodStats(ks, idx);
+      const dist = {};
+      if (factor) ks.forEach((k) => { const d = idx.days.get(k); const v = d && d.factors ? d.factors[factor.id] : undefined; if (v !== undefined && v !== null && v !== '') dist[v] = (dist[v] || 0) + 1; });
+      return { from: ks[0], to: ks[ks.length - 1], days: ks.length, headacheDays: st.headacheDays, answeredDays: st.answeredDays, missingDays: ks.length - st.answeredDays, medDays: st.meds.medDays, painMedian: st.painMedian, factorDist: dist };
+    };
+    const b = sum(before), d = sum(during);
+    const p = b.answeredDays && d.answeredDays ? fisherExact(d.headacheDays, d.answeredDays, b.headacheDays, b.answeredDays) : null;
+    return { daysDone: during.length, length: len, finished: compareKeys(todayKey, plannedEnd) > 0 || !!exp.endedEarly, plannedEnd, before: b, during: d, p };
+  }
 
   /* Før/efter en dateret ændring: kun beskrivende, samme længde før og efter, med dækning. */
   function beforeAfter(changeKey, todayKey, idx, maxDays) {
@@ -501,7 +600,7 @@
       chk(r.end === undefined || r.end === null || isValidIso(r.end), 'Et forløb har et ugyldigt sluttidspunkt.');
     });
     (d.intakes || []).forEach((r) => { if (r) chk(isValidIso(r.time), 'En medicinregistrering har et ugyldigt tidspunkt.'); });
-    (d.factors || []).forEach((r) => { if (r) chk(isValidKey(r.activatedOn), 'En observationsfaktor mangler aktiveringsdato.'); });
+    (d.factors || []).forEach((r) => { if (r) chk(factorPeriods(r).length > 0 && factorPeriods(r).every((p) => isValidKey(p.from) && (!p.to || isValidKey(p.to))), 'En faktor mangler en gyldig startdato.'); });
     (d.events || []).forEach((r) => { if (r) chk(isValidKey(r.date), 'En begivenhed har en ugyldig dato.'); });
     if (errors.length) return { ok: false, errors };
     const summary = {};
@@ -568,7 +667,8 @@
     dateKey, parseKey, addDays, dayStart, dayEnd, rangeKeys, compareKeys, isValidKey, isValidIso, hoursBetween,
     episodeCoverage, episodeDurationHours, buildIndex, deriveDay, deriveRange,
     intakeClass, intakeName, medicationSummary, periodStats, weeklyRows, weekStart, isoWeek, median,
-    factorValueForOutcome, factorComparison, beforeAfter,
+    factorPeriods, factorActiveOn, factorFirstDay, factorValueForOutcome, factorComparison, beforeAfter,
+    fisherExact, bhAdjust, patternAnalysis, experimentAnalysis, PATTERN,
     buildICS, googleCalendarUrl, foldLine,
     validateBackup, mergePlan, makeBackup,
     fmtDate, fmtDateShort, fmtTime, fmtHours, plural, cap, pad,

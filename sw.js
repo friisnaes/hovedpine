@@ -1,6 +1,6 @@
 /* Hovedpinedagbog – service worker. Gemmer kun appens egne filer, aldrig helbredsdata.
    Ved en ny version: skift CACHE-navnet. IndexedDB (dine registreringer) berøres ikke. */
-const CACHE = 'hovedpinedagbog-v1.0.0';
+const CACHE = 'hovedpinedagbog-v1.1.0';
 const FILES = [
   './', 'index.html', 'styles.css', 'logic.js', 'content.js', 'db.js', 'app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png',
